@@ -33,12 +33,12 @@ def cmd_doctor(args: argparse.Namespace) -> int:
     for name, value in env.as_dict().items():
         print(f"  {name:<22} {value}")
     print()
-    print("== tools (尚未接入真实实现) ==")
-    for spec in BUILTIN_TOOLS:
+    print("== tools ==")
+    for spec in BUILTIN_TOOLS.values():
         side = "副作用" if spec.side_effect else "-"
         print(f"  {spec.name:<14} required={spec.required} {side}")
     print()
-    print("提示：M2 之前这些工具都抛 NotImplementedError，属预期。")
+    print("提示：工具必须经 Gateway 调用（权限 + 幂等 + 审计）；直接调用属于绕过控制面。")
     return 0
 
 
