@@ -166,7 +166,12 @@ def build_deps(
     database = Database(db_path or cfg.database_url)
     ledger = SqliteLedger(database)
 
-    gateway = Gateway(side_effects=SideEffectStore(database))
+    # 长任务演练时单步 sleep 可能接近/超过 Gateway 默认的 300 秒超时，
+    # 这里按慢工具时长抬高上限（至少留 120 秒余量）。
+    gateway = Gateway(
+        side_effects=SideEffectStore(database),
+        timeout_s=max(300.0, float(slow_seconds) + 120.0),
+    )
     for spec in BUILTIN_TOOLS.values():
         gateway.register(spec)
     if slow_seconds > 0:
