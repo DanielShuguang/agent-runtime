@@ -186,6 +186,16 @@ scripts/restate_approval.sh run_approval_2 "Python 官方教程 入门" approved
 scripts/restate_approval.sh run_approval_3 "Python 官方教程 入门" rejected
 ```
 
+30 分钟长任务（慢工具模式，每步 300 秒、共 6 步）：
+
+```bash
+ARV2_RESTATE_SLOW_SECONDS=300 ARV2_RESTATE_SLOW_STEPS=6 scripts/restate_serve.py \
+  --host 127.0.0.1 --port 9080 --db /root/restate/audit.db
+scripts/restate_long.sh run_long_30min2 30 6
+# 中途崩溃演练：发车 720 秒后 kill -9，再重启 endpoint
+scripts/restate_long_crash.sh run_long_crash 30 6 720
+```
+
 崩溃恢复演练（`scripts/restate_crash.sh`）：后台发起调用 → `kill -9` endpoint →
 `setsid nohup` 拉起 endpoint → 等 Restate 重放 → CLI 校验。实测
 `run_crash_1796918788` 在 kill 后恢复为 `completed`，17 条事件、链完整，无
@@ -232,16 +242,21 @@ scripts/restate_approval.sh run_approval_3 "Python 官方教程 入门" rejected
   `completed`、19 条事件、链完整，`approvals.s4.decision=approved、resolved_by=alice`；
 - **审批拒绝**：`run_approval_3` 拒绝后 `status=cancelled`、16 条事件、s4 未执行
   `send_email`，审批记录为 `rejected`；
+- **30 分钟长任务**：`run_long_30min2`（6 段 300 秒慢工具）→ `completed`、
+  6/6 步、`tool_calls=6`、22 条事件、链完整，墙钟 **1815 秒**（30.25 分钟）；
+  每分钟进度见 [reports/restate-long-30min.log](reports/restate-long-30min.log)；
+- **长任务中途崩溃**：`run_long_crash` 在第 720 秒（s3 的 300 秒 sleep 中）
+  `kill -9` endpoint 并重启，Restate 从 journal 重放，最终 `completed`、
+  6/6 步、22 条事件、链完整，墙钟 1934 秒；见
+  [reports/restate-long-crash.log](reports/restate-long-crash.log)；
 - 审计账本与 Restate journal 并行写入后的事件序列与本地内核相同。
 
 仍未验证 / 已知偏差：
 
-- **Restate 30 分钟长跑**：真实服务端只跑过短任务，长任务 30 分钟证据来自本地
-  内核；Restate 版需要把 `long_task.py` 的慢工具装配进 endpoint 再跑。
-- **kill 时机的精确性**：演练是在调用开始约 3 秒后杀进程，命中的多半是
-  `web_search`/`fetch_page` 阶段；“外部副作用已发生、但 journal 尚未记录”的
-  窄窗口仍由本地子进程测试（`test_real_process_crash_does_not_duplicate_email`）
-  覆盖，Restate 侧未做逐点注入。
+- **kill 时机的精确性**：短任务演练在调用开始约 3 秒后杀进程，长任务演练固定
+  在 720 秒（s3 sleep 中）杀进程；命中的都是“工具执行中”。“外部副作用已发生、
+  但 journal 尚未记录”的窄窗口仍由本地子进程测试
+  （`test_real_process_crash_does_not_duplicate_email`）覆盖，Restate 侧未做逐点注入。
 - 多 worker/多副本、promise 重复 resolve、Restate `RetryPolicy` 与
   `WorkerCrash` 的真实交互未验证。
 - outbox 用“内容哈希”命名：两次运行若抓到同一页面、摘要相同，会写同一个文件。

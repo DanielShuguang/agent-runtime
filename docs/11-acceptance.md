@@ -44,12 +44,19 @@
   无失败事件、链完整；
 - 审批通过/拒绝：`run_approval_2`（waiting_approval → approve → completed，19 条事件）、
   `run_approval_3`（rejected → cancelled，未执行 send_email）；
-- 记录与命令见 [docs/reports/restate-e2e.log.md](reports/restate-e2e.log.md) 与
+- **30 分钟长任务**：`run_long_30min2`（6 段 300 秒慢工具）→ completed、6/6 步、
+  6 次工具调用、22 条事件、链完整，墙钟 **1815 秒**；
+- **长任务中途崩溃**：`run_long_crash` 在 s3 执行中（第 720 秒）kill -9 并重启
+  endpoint，由 Restate 从 journal 重放，最终 completed、22 条事件、链完整，
+  墙钟 1934 秒；
+- 记录与命令见 [docs/reports/restate-e2e.log.md](reports/restate-e2e.log.md)、
+  [docs/reports/restate-long-30min.log](reports/restate-long-30min.log)、
+  [docs/reports/restate-long-crash.log](reports/restate-long-crash.log) 与
   `docs/10-restate-adapter.md` §5/§6.2。
 
-**不成立的条件**：Restate 侧仍未验证 **30 分钟长跑**与多 worker/多副本；
-outbox 文件数也不能作为“无重复副作用”的证据（内容哈希会覆盖同名文件），
-应以 `tool.result` 条数与 `deduped` 字段为准。
+**不成立的条件**：多 worker/多副本、“外部副作用已发生但 journal 未记录”的
+逐点窗口（Restate 侧）未验证；outbox 文件数不能作为“无重复副作用”的证据
+（内容哈希会覆盖同名文件），应以 `tool.result` 条数与 `deduped` 字段为准。
 
 ## 需求 2：MCP / Skills
 
@@ -167,8 +174,8 @@ sha256、`allowed_tools` 按角色 ∩ 可用工具、`can_approve` 要求 ≥op
 
 | 项 | 状态 | 补齐方式 |
 |---|---|---|
-| 真实 Restate 服务端 | 已做端到端、kill -9、审批通过/拒绝；长跑未验证 | 见 docs/10 §5/§6.2、[restate-e2e.log.md](reports/restate-e2e.log.md) |
-| Restate 30 分钟长跑 | 未验证 | 在 WSL 用慢工具装配 endpoint，跑 30 分钟长任务 |
+| 真实 Restate 服务端 | 已做端到端、kill -9、审批通过/拒绝、30 分钟长跑 | 见 docs/10 §5/§6.2、[restate-e2e.log.md](reports/restate-e2e.log.md)、[restate-long-30min.log](reports/restate-long-30min.log) |
+| 长任务中途崩溃 | 已验证：run_long_crash 在 s3 中 kill -9，1934 秒完成 | 见 [restate-long-crash.log](reports/restate-long-crash.log) |
 | 真实 LLM 规划 | 未验证 | 给 `LLMPlanner(llm=...)` 注入模型回调 |
 | 多 worker / 多实例 | 不在范围 | 见 docs/07 边界信封 |
 | MCP 生产 server | 未验证 | 接一个真实 server，替换测试假 server |

@@ -1,0 +1,106 @@
+== 长任务开始 2026-12-10T16:30:09+00:00 run_id=run_long_30min2 minutes=30 steps=6 ==
+2026-12-10T16:31:10+00:00 status=running events=4 done=0 elapsed=61s
+2026-12-10T16:32:10+00:00 status=running events=4 done=0 elapsed=121s
+2026-12-10T16:33:11+00:00 status=running events=4 done=0 elapsed=182s
+2026-12-10T16:34:11+00:00 status=running events=4 done=0 elapsed=242s
+2026-12-10T16:35:12+00:00 status=running events=7 done=1 elapsed=303s
+2026-12-10T16:36:12+00:00 status=running events=7 done=1 elapsed=363s
+2026-12-10T16:37:13+00:00 status=running events=7 done=1 elapsed=424s
+2026-12-10T16:38:13+00:00 status=running events=7 done=1 elapsed=484s
+2026-12-10T16:39:14+00:00 status=running events=7 done=1 elapsed=545s
+2026-12-10T16:40:14+00:00 status=running events=10 done=2 elapsed=605s
+2026-12-10T16:41:15+00:00 status=running events=10 done=2 elapsed=666s
+2026-12-10T16:42:15+00:00 status=running events=10 done=2 elapsed=726s
+2026-12-10T16:43:15+00:00 status=running events=10 done=2 elapsed=786s
+2026-12-10T16:44:16+00:00 status=running events=10 done=2 elapsed=847s
+2026-12-10T16:45:16+00:00 status=running events=13 done=3 elapsed=907s
+2026-12-10T16:46:17+00:00 status=running events=13 done=3 elapsed=968s
+2026-12-10T16:47:17+00:00 status=running events=13 done=3 elapsed=1028s
+2026-12-10T16:48:18+00:00 status=running events=13 done=3 elapsed=1089s
+2026-12-10T16:49:18+00:00 status=running events=13 done=3 elapsed=1149s
+2026-12-10T16:50:19+00:00 status=running events=16 done=4 elapsed=1210s
+2026-12-10T16:51:19+00:00 status=running events=16 done=4 elapsed=1270s
+2026-12-10T16:52:20+00:00 status=running events=16 done=4 elapsed=1331s
+2026-12-10T16:53:20+00:00 status=running events=16 done=4 elapsed=1391s
+2026-12-10T16:54:21+00:00 status=running events=16 done=4 elapsed=1452s
+2026-12-10T16:55:21+00:00 status=running events=19 done=5 elapsed=1512s
+2026-12-10T16:56:22+00:00 status=running events=19 done=5 elapsed=1573s
+2026-12-10T16:57:22+00:00 status=running events=19 done=5 elapsed=1633s
+2026-12-10T16:58:23+00:00 status=running events=19 done=5 elapsed=1694s
+2026-12-10T16:59:23+00:00 status=running events=19 done=5 elapsed=1754s
+2026-12-10T17:00:23+00:00 status=completed events=22 done=6 elapsed=1814s
+== run 响应 ==
+{"run_id": "run_long_30min2", "status": "completed", "task": "30 \u5206\u949f\u957f\u4efb\u52a1\u6f14\u7ec3\uff086 \u6bb5\u6162\u5de5\u5177\uff09", "steps": {"s1": "done", "s2": "done", "s3": "done", "s4": "done", "s5": "done", "s6": "done"}, "tool_calls": 6, "event_count": 22}
+== inspect ==
+{
+  "run_id": "run_long_30min2",
+  "task": "30 分钟长任务演练（6 段慢工具）",
+  "user_id": "restate",
+  "org_id": "default",
+  "status": "completed",
+  "fence": 1,
+  "event_count": 22,
+  "tool_calls": 6,
+  "pending_approval": null,
+  "budget_exceeded": null,
+  "steps": {
+    "s1": {
+      "kind": "tool",
+      "tool": "slow_probe",
+      "status": "done",
+      "attempts": 0,
+      "requires_approval": false,
+      "call_key": "call_9be576ad52f876635407e295",
+      "error": null
+    },
+    "s2": {
+      "kind": "tool",
+      "tool": "slow_probe",
+      "status": "done",
+      "attempts": 0,
+      "requires_approval": false,
+      "call_key": "call_b34a6238011930ad0f9d979c",
+      "error": null
+    },
+    "s3": {
+      "kind": "tool",
+      "tool": "slow_probe",
+      "status": "done",
+      "attempts": 0,
+      "requires_approval": false,
+      "call_key": "call_3bfc43ba398dcd91c809f21e",
+      "error": null
+    },
+    "s4": {
+      "kind": "tool",
+      "tool": "slow_probe",
+      "status": "done",
+      "attempts": 0,
+      "requires_approval": false,
+      "call_key": "call_0d15140c52c34f2451470da8",
+      "error": null
+    },
+    "s5": {
+      "kind": "tool",
+      "tool": "slow_probe",
+      "status": "done",
+      "attempts": 0,
+      "requires_approval": false,
+      "call_key": "call_3cce7c34c9574ce47b6015fd",
+      "error": null
+    },
+    "s6": {
+      "kind": "tool",
+      "tool": "slow_probe",
+      "status": "done",
+      "attempts": 0,
+      "requires_approval": false,
+      "call_key": "call_e5e547a56b5dd95ccc443095",
+      "error": null
+    }
+  },
+  "approvals": {}
+}
+== verify ==
+链完整（共 22 条事件）
+== 结束 2026-12-10T17:00:24+00:00 elapsed=1815s ==
