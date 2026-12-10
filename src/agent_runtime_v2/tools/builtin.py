@@ -4,7 +4,7 @@
 调用——工具函数这里只写"纯执行"，不含重试、审计、权限。
 
 默认后端全部**离线可用**（标准库、无第三方依赖）：
-- ``web_search``：DuckDuckGo HTML 版；失败即报错，不静默返回空列表；
+- ``web_search``：DuckDuckGo HTML 版，失败自动回落 Bing；两者都失败才报错；
 - ``fetch_page``：urllib + HTMLParser 抽正文；
 - ``summarize``：抽取式摘要（确定性、可复现），真模型摘要留给 planner/LLM 层；
 - ``send_email``：有 SMTP 配置走 SMTP，否则写本地 outbox 文件（评测与演示用）。
@@ -19,6 +19,7 @@ import re
 import smtplib
 import urllib.parse
 import urllib.request
+from html import unescape as _unescape
 from html.parser import HTMLParser
 from pathlib import Path
 from typing import Any, ClassVar
@@ -27,12 +28,22 @@ from .gateway import ToolSpec
 
 #: 搜索结果与网页抓取的默认 UA。没有 UA 时部分站点直接 403。
 _USER_AGENT = "Mozilla/5.0 (compatible; agent-runtime-v2/0.1; +https://example.invalid)"
+#: Bing 会拦截明显的脚本 UA，搜索兜底时使用浏览器 UA。
+_BROWSER_UA = (
+    "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
+    "(KHTML, like Gecko) Chrome/124.0 Safari/537.36"
+)
 _MAX_PAGE_CHARS = 20_000
 
 
-def _http_get(url: str, *, timeout: float = 15.0) -> str:
+def _http_get(
+    url: str,
+    *,
+    timeout: float = 15.0,
+    headers: dict[str, str] | None = None,
+) -> str:
     """HTTP GET 并解码为文本。测试通过 monkeypatch 这个函数来离线。"""
-    request = urllib.request.Request(url, headers={"User-Agent": _USER_AGENT})
+    request = urllib.request.Request(url, headers={"User-Agent": _USER_AGENT, **(headers or {})})
     with urllib.request.urlopen(request, timeout=timeout) as response:
         raw = response.read()
         charset = response.headers.get_content_charset() or "utf-8"
@@ -99,10 +110,52 @@ def _decode_ddg_url(href: str) -> str:
     return href
 
 
+_BING_ITEM = re.compile(r'<li class="b_algo".*?</li>', re.DOTALL)
+_BING_TITLE = re.compile(r'<h2[^>]*>\s*<a[^>]*href="([^"]+)"[^>]*>(.*?)</a>', re.DOTALL)
+_BING_SNIPPET = re.compile(r"<p[^>]*>(.*?)</p>", re.DOTALL)
+
+
+def _strip_tags(fragment: str) -> str:
+    """去掉标签、折叠空白，用于 Bing 结果的标题与摘要。"""
+    return " ".join(re.sub(r"<[^>]+>", " ", fragment).split())
+
+
+def _bing_search(query: str, limit: int) -> list[dict[str, str]]:
+    """解析 Bing 结果页（``li.b_algo``）。
+
+    DuckDuckGo 在部分网络环境不可达（例如国内网络或公司代理），Bing 是更稳的
+    兜底。这里只做一次请求，解析失败就返回空列表，由调用方决定是否报错。
+    """
+
+    url = "https://cn.bing.com/search?q=" + urllib.parse.quote_plus(query)
+    html = _http_get(
+        url,
+        timeout=12.0,
+        headers={"User-Agent": _BROWSER_UA, "Accept-Language": "zh-CN,zh;q=0.9"},
+    )
+    items: list[dict[str, str]] = []
+    for block in _BING_ITEM.findall(html):
+        match = _BING_TITLE.search(block)
+        if match is None:
+            continue
+        snippet = _BING_SNIPPET.search(block)
+        items.append(
+            {
+                "title": _strip_tags(match.group(2)),
+                "url": _unescape(match.group(1)),
+                "snippet": _strip_tags(snippet.group(1)) if snippet else "",
+            }
+        )
+        if len(items) >= limit:
+            break
+    return items
+
+
 async def web_search(query: str, *, limit: int = 5) -> dict[str, Any]:
     """搜索网页，返回 ``{"query", "items": [{"title","url","snippet"}]}``。
 
-    只做一次 HTTP 请求，不重试：重试策略属于 steps 层（它知道幂等键与预算）。
+    先试 DuckDuckGo HTML 版；请求失败或解析不到结果时自动回落到 Bing。只做一次
+    尝试序列，不重试：重试策略属于 steps 层（它知道幂等键与预算）。
     """
     if not query.strip():
         raise ValueError("query 不能为空")
@@ -110,8 +163,16 @@ async def web_search(query: str, *, limit: int = 5) -> dict[str, Any]:
         raise ValueError(f"limit 必须在 1..20 之间，收到 {limit}")
     url = "https://html.duckduckgo.com/html/?q=" + urllib.parse.quote_plus(query)
     parser = _DuckDuckGoParser()
-    parser.feed(_http_get(url))
-    return {"query": query, "items": parser.items[:limit]}
+    try:
+        parser.feed(_http_get(url))
+        items = parser.items[:limit]
+    except Exception:  # noqa: BLE001 - 兜底到 Bing；两者都失败才算失败
+        items = []
+    if not items:
+        items = _bing_search(query, limit)
+    if not items:
+        raise RuntimeError(f"搜索 {query!r} 没有返回结果（DuckDuckGo 与 Bing 均失败）")
+    return {"query": query, "items": items}
 
 
 # ---- fetch_page -------------------------------------------------------------

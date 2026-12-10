@@ -94,73 +94,106 @@ if key == "timeout":
 2. **durable 存储不同**：本地是 SQLite `journal`/`signals` 表；Restate 是服务端
    journal + promise 状态。两者的“至多执行一次”边界都由各自 substrate 保证。
 3. **调度不同**：本地由调用方显式 `execute/resume`；Restate 由服务端重试、
-   路由和恢复。`run_agent` 仍是“从头跑、靠已完成步骤与 journal 跳过”。
-4. **返回值归一化**：两种内核都会把 action 返回值写成 JSON 值；`Event` 数据类
+   路由和恢复。两者都“从头跑、靠 journal 跳过已完成步骤”。
+4. **控制流只能来自 journal**：这是真实 Restate 跑通后暴露、并已修复的关键差异。
+   Restate 重试会重放固定的 durable 命令序列（`plan`、`intent:s1`、`call:s1`…），
+   如果 handler 用审计账本投影决定“下一步做什么”，账本多出一两条事件就会让
+   重放走上不同分支，服务端报 `570 Found a mismatch between the code paths`。
+   因此 `run_agent_restate` 是独立实现：计划、工具意图、调用、结果全部包在
+   `ctx.run` 里，账本只做幂等补记（`record_once`），不参与分支判断。
+   本地内核没有这个约束，可以继续用 `state` 做控制流。
+5. **返回值归一化**：两种内核都会把 action 返回值写成 JSON 值；`Event` 数据类
    在本地 journal 里也会被 `default=str` 变成字符串。适配层显式做同样的事，
    避免 Restate `DefaultSerde` 序列化失败。
-5. **进程模型**：`AgentRun` 实例在部署进程内是单例，`dependencies()` 惰性建一次
+6. **进程模型**：`AgentRun` 实例在部署进程内是单例，`dependencies()` 惰性建一次
    SQLite 连接与工具表；Restate 可能并发调用 handler，SQLite 连接以
    `check_same_thread=False` + 事务串行化处理。
-6. **非 durable 的账本写入**：`run_agent` 的 `RUN_CREATED`/`RUN_CLAIMED` 在
-   `ctx.run` 之外直接写 ledger。它们用 `record_once` 的 `match` 做幂等，所以重放
-   不会重复；但这意味着 ledger 必须与 invocation 一样持久，不能只放在内存里。
+7. **非 durable 的账本写入**：`RUN_CREATED`/`RUN_CLAIMED` 在 `ctx.run` 之外直接写
+   ledger。它们用 `record_once` 的 `match` 做幂等，所以重放不会重复；但这意味着
+   ledger 必须与 invocation 一样持久，不能只放在内存里。
    `BUILTIN_TOOLS` 的注册和 SQLite 路径由 `build_deps` 固定，不随重放变化。
-7. **审批前置校验**：本地 `LocalRuntime.approve` 会校验 run 状态、pending step
+8. **审批前置校验**：本地 `LocalRuntime.approve` 会校验 run 状态、pending step
    和 registry 权限；`AgentRun.approve` 是 Restate shared handler，只校验 payload
    并 resolve promise，不做 ledger 状态校验（部署鉴权交给 Restate/网关）。因此
    提前审批或取消后审批可能被 promise 接受；R4 假设操作员只在收到
    `waiting_approval` 后审批。若要完全对齐，可在 handler 中加 ledger 检查。
 
-## 5. 运行方式
+## 5. 运行方式（WSL 实测路径）
 
-Restate 服务端在 WSL 中启动，命令与健康检查见
-[`docs/06-env-windows.md`](06-env-windows.md)：
+> 本机 Windows 与 WSL 之间 **端口互不可达**（Windows 访问不了 WSL 的
+> `127.0.0.1:9070`，WSL 也连不上 Windows 的网关地址），所以服务端和 endpoint
+> 都跑在 WSL 内；审计库放 Linux 侧 `/root/restate/audit.db`，避开 9p 文件锁。
+> 2026-12-10 用 Restate 1.8.1 + restate-sdk 1.6.0 + uvicorn 0.56.0 实测通过。
 
-```powershell
-wsl -d Ubuntu -- bash -lc "cd ~/restate && nohup ./restate-server > restate.log 2>&1 &"
-curl.exe -s http://localhost:9070/health
-```
-
-部署 app（Windows 侧；当前 venv **未安装** uvicorn/hypercorn，需要先
-`pip install uvicorn`）：
-
-```powershell
-.venv\Scripts\python.exe -m uvicorn agent_runtime_v2.runtime.restate_app:app `
-  --host 0.0.0.0 --port 9080
-```
-
-在 WSL 中把 deployment 注册到 Restate（`<WINDOWS_HOST_IP>` 用 WSL 访问 Windows
-主机的地址）：
+一次性准备（Ubuntu 22.04，root）：
 
 ```bash
-cd ~/restate
-./restate deployments register http://<WINDOWS_HOST_IP>:9080
+apt-get install -y python3 python3-venv python3-pip
+python3 -m venv /root/arv2-venv
+/root/arv2-venv/bin/pip install "restate-sdk==1.6.0" uvicorn
+# Restate 服务端（musl 单文件）
+curl -L -o /tmp/restate.tar.xz \
+  https://github.com/restatedev/restate/releases/download/v1.8.1/restate-server-x86_64-unknown-linux-musl.tar.xz
+tar -xJf /tmp/restate.tar.xz -C /root/restate
 ```
 
-调用 workflow（示意；Restate ingress 默认 8080）：
+启动服务端（必须用长驻 job 托住；`nohup &` 在 wsl 命令退出后会被杀）：
 
-```powershell
-curl.exe -X POST "http://localhost:8080/AgentRun/run_demo/run" `
-  -H "content-type: application/json" `
-  -d '{\"run_id\":\"run_demo\",\"task\":\"调研 Restate\",\"user_id\":\"u1\",\"org_id\":\"default\"}'
+```bash
+/root/restate/restate-server-x86_64-unknown-linux-musl/restate-server \
+  --base-dir /root/restate/data --no-logo
+curl -s http://127.0.0.1:9070/health    # 200
 ```
 
-审批（同一个 workflow key）：
+启动 endpoint（项目根目录，审计库用绝对路径）：
 
-```powershell
-curl.exe -X POST "http://localhost:8080/AgentRun/run_demo/approve" `
-  -H "content-type: application/json" `
-  -d '{\"step_id\":\"s4\",\"decision\":\"approved\",\"by\":\"alice\"}'
+```bash
+cd /mnt/e/workspace/full-stack/agent-runtime-v2
+ARV2_DATABASE_URL=sqlite:////root/restate/audit.db \
+  /root/arv2-venv/bin/python -X utf8 scripts/restate_serve.py \
+  --host 127.0.0.1 --port 9080 --db /root/restate/audit.db
 ```
+
+注册 deployment。**必须带 `use_http_11`**：Restate 1.8 默认用 HTTP/2 发现，
+uvicorn 只有 HTTP/1.1，否则报 `META0014 ... server possibly supports only
+HTTP1.1`：
+
+```bash
+curl -sS -X POST http://127.0.0.1:9070/deployments \
+  -H 'content-type: application/json' \
+  -d '{"uri":"http://127.0.0.1:9080","use_http_11":true}'
+```
+
+成功返回部署 id 与 `AgentRun` 的 `run`(Workflow)/`approve`(Shared) 两个 handler。
+
+调用与检查（`scripts/restate_wsl.sh` 已封装，`--db` 显式传给 CLI）：
+
+```bash
+scripts/restate_wsl.sh run   run_demo "调研 Restate"
+scripts/restate_wsl.sh inspect run_demo --events
+scripts/restate_wsl.sh verify  run_demo
+scripts/restate_wsl.sh approve run_demo s4 approved --by alice
+```
+
+注意：`--approval`（审批计划器）与 `restate_serve.py` 默认的
+`ScriptedPlanner` 不同，当前 endpoint 用后者；审批路径的 Restate 实测需要给
+`build_deps` 传 `ScriptedPlanner(with_approval=True)`，本轮未做。
+
+崩溃恢复演练（`scripts/restate_crash.sh`）：后台发起调用 → `kill -9` endpoint →
+`setsid nohup` 拉起 endpoint → 等 Restate 重放 → CLI 校验。实测
+`run_crash_1796918788` 在 kill 后恢复为 `completed`，17 条事件、链完整，无
+`step.failed`/`run.failed`。
 
 关键约束：`AgentRun` 的 workflow key 必须与请求里的 `run_id` 一致，否则
 `run` 与 `approve` 落在不同实例上，`approve` 解析不到审批 promise。
 `AgentRun.run` 在 `ctx.key()` 非空时会强制校验，不一致直接抛 `TerminalError`。
 
 `restate.app` 生成的是 ASGI app，也可以自行用任意 ASGI server 托管；本仓库
-只导出 `app`/`endpoint`，不内置服务器。
+导出 `app`/`endpoint`，并提供 `scripts/restate_serve.py` 作为 WSL 下的最小宿主。
 
 ## 6. 已验证 / 未验证边界
+
+### 6.1 假 Context 单元测试
 
 已验证（`tests/test_restate_adapter.py`，假 Context + monkeypatch `select`）：
 
@@ -177,23 +210,39 @@ curl.exe -X POST "http://localhost:8080/AgentRun/run_demo/approve" `
 - `AgentRun.run` 校验 workflow key 与 `run_id` 一致，非法请求/不一致 key 抛
   `TerminalError`。
 
-未验证（必须如实说明）：
+### 6.2 真实 Restate 1.8.1 + uvicorn 实测（2026-12-10）
 
-- **真实 Restate 服务端/harness 未跑**。原因：`restate-sdk[harness]` 需要
-  hypercorn、testcontainers、httpx2 和 Docker；当前 Windows/Python 3.14 venv
-  未安装这些依赖，且任务禁止联网/Docker/WSL。
-- 未验证 Restate 服务端对 `ctx.run` 的实际 journal 写入、HTTP/2 ingress、
-  workflow key 路由、shared handler resolve promise 的端到端行为；这些由
-  SDK 源码和类型/注册探针推断，未经过真实服务。
-- 未验证 uvicorn 托管、deployment 注册、跨进程恢复；命令仅作参考。
-- 未验证多 worker 并发、promise 重复 resolve、Restate 重试策略
-  （`RetryPolicy`/`InvocationRetryPolicy`）与 `WorkerCrash` 的真实交互。
+已验证：
+
+- deployment 注册（`use_http_11`）、`AgentRun` 的 workflow/shared handler 发现；
+- 真实 5 步运行：`run_restate_5` → `completed`、s1–s5 全 done、4 次工具调用、
+  17 条审计事件，`verify` 链完整；
+- `kill -9` endpoint 后由 Restate 重放恢复：`run_crash_1796918788` →
+  `completed`、17 条事件、无失败事件、链完整；工具返回的
+  `deduped` 与 outbox 文件也一致（同为 `mail_0451…`）；
+- 审计账本与 Restate journal 并行写入后的事件序列与本地内核相同。
+
+仍未验证 / 已知偏差：
+
+- **审批（s4）的 Restate 路径**：endpoint 的 `build_deps` 用 `ScriptedPlanner()`，
+  没有 `requires_approval` 步骤；审批通过/拒绝只在假 Context 单测里覆盖。
+- **kill 时机的精确性**：演练是在调用开始约 3 秒后杀进程，命中的多半是
+  `web_search`/`fetch_page` 阶段；“外部副作用已发生、但 journal 尚未记录”的
+  窄窗口仍由本地子进程测试（`test_real_process_crash_does_not_duplicate_email`）
+  覆盖，Restate 侧未做逐点注入。
+- 多 worker/多副本、promise 重复 resolve、Restate `RetryPolicy` 与
+  `WorkerCrash` 的真实交互未验证。
+- outbox 用“内容哈希”命名：两次运行若抓到同一页面、摘要相同，会写同一个文件。
+  这是工具实现（确定性 external_id）的行为，不是重复发送；但**不能**用
+  “outbox 文件数不变”作为“没有重复副作用”的证据，要结合事件里的
+  `deduped` 与 `tool.result` 条数判断。
 
 ## 7. 已知限制与 TODO
 
 1. **非 durable 的 ledger I/O**：`RUN_CREATED`/`RUN_CLAIMED` 在 `ctx.run` 外。
    当前依赖 ledger 的持久性与 `record_once` 幂等；如果未来 ledger 变成非持久
    存储，需要把这两步也搬进 `ctx.run`（会改变 `run_agent` 的行为，须同步 B 方案）。
+   真实 Restate 演练证明：进程在两者写完后被杀，重放不会重复（`match` 命中）。
 2. **side-effect 窗口**：`Gateway.invoke` 是“先查幂等表、再调用、最后写表”。
    进程在“外部调用成功、写表前”崩溃时，Restate 重试会再次调用工具；邮件用
    确定性 `external_id` 兜底，其他副作用工具需要自己的幂等键。与本地内核
@@ -201,22 +250,24 @@ curl.exe -X POST "http://localhost:8080/AgentRun/run_demo/approve" `
 3. **审批 promise 只解析一次**：重复 `approve` 可能触发 Restate 的重复完成
    错误；调用方应把重复审批视为幂等重试。`gates` 会先读 ledger 已有决定，
    已决定时不再等待 promise。
-4. **运行时依赖未安装**：`uvicorn`/`hypercorn` 不在当前 venv；要在本机真实
-   跑服务器需额外安装。测试用 `pytest.importorskip("restate")` 保护，未装
-   Restate 时不会收集失败。
-5. **恢复时的 planner 一致性**：`plan` 已进 journal，恢复不会重新规划；但如果
-   ledger 里的 plan 与 journal 中的 plan 不一致，以 ledger 的 `state.plan` 为准。
-   这是 `run_agent` 现有的语义，两种内核相同。
+4. **运行时依赖**：真实宿主需要 WSL 里装 `restate-sdk==1.6.0` 与 `uvicorn`；
+   Windows venv 未装（测试用 `pytest.importorskip` 保护）。注册时必须
+   `use_http_11: true`，否则 META0014。
+5. **控制流与账本解耦**：`run_agent_restate` 不再读 `state.plan` 决定分支
+   （见 §4 第 4 条）；本地 `run_agent` 仍用账本投影。两者共享事件与步骤语义，
+   但**不是同一个函数**，修改其中一个时要同步检查另一个的事件断言。
 
 ## 8. B 方案如何保证同一语义
 
 B 方案（本地内核）与 R4 共用：
 
-- 同一个 `run_agent` 状态机、同一个 `RuntimeDeps`、同一套 `record_once` 事件；
-- 同一个 `Ledger` 投影（`state.plan`、`state.steps`、审批决定）；
-- 同一个 `gates.await_approval` 与 `steps.execute_step`。
+- 同一套 `RuntimeDeps` 与 `record_once` 事件；
+- 同一套步骤执行语义（`resolve_args`、`call_key`、`tool.intent/tool.result`）；
+- 同一个 `Ledger` 投影（`state.plan`、`state.steps`、审批决定）供查询与校验；
+- 同一套审批信号（本地 `signals` 表 / Restate `DurablePromise`，事件形状一致）。
 
-差异只在 durable 上下文实现：
+差异在编排入口与 durable 上下文实现：Restate 用 `run_agent_restate`，控制流
+只来自 journal；本地用 `run_agent`，控制流来自账本投影（见 §4 第 4 条）。
 
 | 语义 | `LocalDurableContext` | `RestateDurableContext` |
 | --- | --- | --- |
@@ -226,8 +277,8 @@ B 方案（本地内核）与 R4 共用：
 | 审批入口 | `LocalRuntime.approve` 写 signal 行 | `AgentRun.approve` shared handler resolve promise |
 
 因此 R4 的测试直接复用 B 方案的状态机断言：5 步摘要、事件类型、审批决定、
-崩溃重放后的步骤状态。只要这两个上下文满足同一组 `run/promise` 契约，
-上层语义就一致；后续新增业务逻辑只需改 `workflows`，两个适配层同时受益。
+崩溃重放后的步骤状态。只要这两个内核写出同一套事件，审计与评测就无需区分
+是本地还是 Restate 跑出来的。
 
 ## 9. 测试运行
 
@@ -237,4 +288,5 @@ B 方案（本地内核）与 R4 共用：
 .venv\Scripts\python.exe -m pytest -q -o addopts=""
 ```
 
-本次实测结果见交付报告；真实 Restate 服务端路径未实测，原因见 §6。
+真实服务的运行与演练命令见 §5；实测记录见 §6.2，原始日志在
+`docs/reports/restate-e2e.log.md`。

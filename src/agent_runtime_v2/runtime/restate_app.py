@@ -24,10 +24,13 @@ from ..audit.db import Database
 from ..audit.ledger import SqliteLedger
 from ..audit.side_effects import SideEffectStore
 from ..config import Config
+from ..domain.events import EventType
 from ..tools.builtin import BUILTIN_TOOLS
-from ..tools.gateway import Gateway
-from .planner import ScriptedPlanner
-from .workflows import RunRequest, RuntimeDeps, run_agent
+from ..tools.gateway import Gateway, ToolError, call_key
+from .planner import ScriptedPlanner, validate_plan
+from .recording import find_matching, record_once
+from .steps import args_digest, resolve_args
+from .workflows import RunRequest, RuntimeDeps, summarize
 
 try:  # Restate 是可选依赖；未安装时本模块仍然可以导入，便于契约测试。
     import restate
@@ -167,15 +170,266 @@ def build_deps(
     )
 
 
-async def run_agent_restate(ctx: Any, req: RunRequest, deps: RuntimeDeps) -> dict[str, Any]:
-    """在 Restate 上下文中运行唯一的状态机 ``workflows.run_agent``。
+def _ensure_started(ledger: Any, req: RunRequest, planner: Any) -> dict[str, Any]:
+    """幂等地补记“开始执行”事件，并返回计划内容。
 
-    允许传入原始 ``restate.Context`` 或已经包好的 ``RestateDurableContext``，
-    便于测试和组合。
+    这是 ``plan`` 这个 durable action 的实现体：它可能因重试被再次执行，因此
+    所有写账本的动作都必须先查再写（``record_once``）。返回值必须是确定性的：
+    已有 ``plan.ready`` 时直接复用其中的计划，而不是重新规划。
+    """
+
+    if ledger.state(req.run_id).event_count == 0:
+        record_once(
+            ledger,
+            req.run_id,
+            EventType.RUN_CREATED,
+            {"task": req.task, "user_id": req.user_id, "org_id": req.org_id},
+            actor=req.user_id,
+        )
+    if ledger.state(req.run_id).fence == 0:
+        record_once(
+            ledger,
+            req.run_id,
+            EventType.RUN_CLAIMED,
+            {"fence": 1, "worker": "restate"},
+            match={"fence": 1},
+            actor="restate",
+        )
+
+    existing = find_matching(ledger, req.run_id, EventType.PLAN_READY)
+    if existing is not None:
+        payload = dict(existing.payload)
+        return {
+            "plan": list(payload.get("plan") or []),
+            "model": payload.get("model"),
+            "harness": payload.get("harness"),
+        }
+
+    plan = planner.plan(req.task)
+    steps = [step.as_dict() for step in plan.steps]
+    validate_plan(plan.steps)
+    record_once(
+        ledger,
+        req.run_id,
+        EventType.PLAN_READY,
+        {"plan": steps, "model": plan.model, "harness": plan.harness},
+        actor="planner",
+    )
+    return {"plan": steps, "model": plan.model, "harness": plan.harness}
+
+
+async def _await_approval(
+    adapter: RestateDurableContext,
+    ledger: Any,
+    run_id: str,
+    step_id: str,
+    action: str,
+    timeout_s: float,
+) -> bool:
+    """等待审批 durable promise，并把请求/结果写进审计账本。
+
+    这里**不**根据账本里是否已有审批来决定控制流——控制流必须只由 journal 决定。
+    重复执行时 ``record_once`` 会跳过重复事件，``promise`` 重放时直接拿到已记录
+    的决议。
+    """
+
+    record_once(
+        ledger,
+        run_id,
+        EventType.APPROVAL_REQUESTED,
+        {"step_id": step_id, "action": action, "risk": "medium"},
+        match={"step_id": step_id},
+        actor="runtime",
+    )
+    try:
+        payload = await adapter.promise(f"approve:{step_id}", timeout_s)
+        approved = str(payload.get("decision") or "") == "approved"
+        by = str(payload.get("by") or "unknown")
+        note = str(payload.get("note") or "")
+    except TimeoutError:
+        approved = False
+        by = "timeout"
+        note = "审批超时未审批，系统自动拒绝"
+
+    record_once(
+        ledger,
+        run_id,
+        EventType.APPROVAL_RESOLVED,
+        {
+            "step_id": step_id,
+            "decision": "approved" if approved else "rejected",
+            "by": by,
+            "note": note,
+        },
+        match={"step_id": step_id},
+        actor="user",
+    )
+    return approved
+
+
+async def _execute_tool_step(
+    adapter: RestateDurableContext,
+    deps: RuntimeDeps,
+    run_id: str,
+    step: Mapping[str, Any],
+    args: Mapping[str, Any],
+) -> Any:
+    """执行一个工具步骤；返回工具结果，或在拒绝/失败时返回 ``None``。
+
+    工具异常会被包成 ``{"ok": False}`` 的 journal 值，避免 Restate 对确定性失败
+    反复重试；真正的进程崩溃（``WorkerCrash``）仍然向上抛，由 Restate 重放。
+    """
+
+    step_id = str(step["step_id"])
+    tool = str(step["tool"])
+
+    def intent_action() -> dict[str, Any]:
+        key = call_key(run_id, step_id, tool, args)
+        record_once(
+            deps.ledger,
+            run_id,
+            EventType.TOOL_INTENT,
+            {
+                "step_id": step_id,
+                "tool": tool,
+                "call_key": key,
+                "args_digest": args_digest(args),
+            },
+            match={"step_id": step_id},
+            actor="runtime",
+        )
+        return {"call_key": key}
+
+    key_payload = await adapter.run(f"intent:{step_id}", intent_action)
+    key = str(key_payload["call_key"])
+
+    if step.get("requires_approval"):
+        approved = await _await_approval(
+            adapter,
+            deps.ledger,
+            run_id,
+            step_id,
+            tool,
+            deps.approval_timeout_s,
+        )
+        if not approved:
+            record_once(
+                deps.ledger,
+                run_id,
+                EventType.RUN_CANCELLED,
+                {"reason": "approval_rejected", "step_id": step_id},
+                actor="runtime",
+            )
+            return None
+
+    async def call_action() -> dict[str, Any]:
+        try:
+            result = await deps.gateway.invoke(tool, args, idempotency_key=key)
+        except ToolError as exc:
+            return {"ok": False, "error": str(exc)}
+        return {"ok": True, "result": result}
+
+    outcome = await adapter.run(f"call:{step_id}", call_action)
+    if not outcome.get("ok"):
+        error = str(outcome.get("error") or "工具执行失败")
+        record_once(
+            deps.ledger,
+            run_id,
+            EventType.STEP_FAILED,
+            {"step_id": step_id, "error": error},
+            match={"step_id": step_id},
+            actor="runtime",
+        )
+        record_once(
+            deps.ledger,
+            run_id,
+            EventType.RUN_FAILED,
+            {"error": error, "step_id": step_id},
+            actor="runtime",
+        )
+        return None
+
+    result = outcome["result"]
+
+    def result_action() -> Any:
+        record_once(
+            deps.ledger,
+            run_id,
+            EventType.TOOL_RESULT,
+            {"step_id": step_id, "call_key": key, "result": result},
+            match={"step_id": step_id},
+            actor="runtime",
+        )
+        record_once(
+            deps.ledger,
+            run_id,
+            EventType.STEP_COMPLETED,
+            {"step_id": step_id, "result": result},
+            match={"step_id": step_id},
+            actor="runtime",
+        )
+        return result
+
+    return await adapter.run(f"result:{step_id}", result_action)
+
+
+async def run_agent_restate(ctx: Any, req: RunRequest, deps: RuntimeDeps) -> dict[str, Any]:
+    """在 Restate 上下文中执行状态机，且**控制流只由 journal 决定**。
+
+    与本地 ``run_agent`` 的关键差异：本地内核允许“看账本投影决定从哪继续”，
+    但 Restate 会在重试时重放代码路径，任何“这次是否调用 ctx.run”的分支如果
+    依赖账本（而账本又可能比 journal 多走一步），就会触发
+    ``570 Found a mismatch between the code paths``。因此这里：
+
+    * ``plan``、``intent:<sid>``、``call:<sid>``、``result:<sid>`` 对每个计划步骤
+      都以固定顺序调用，重放时由 journal 命中；
+    * 账本写入全部包在 durable action 或 ``record_once`` 里，只做幂等补记，
+      不参与分支判断；
+    * 计划本身来自 journal/账本中的 ``plan.ready``，重放时不会重新规划。
+
+    允许传入原始 ``restate.Context`` 或已经包好的 ``RestateDurableContext``。
     """
 
     adapter = ctx if isinstance(ctx, RestateDurableContext) else RestateDurableContext(ctx)
-    return await run_agent(adapter, req, deps)
+    plan_payload = await adapter.run(
+        "plan", lambda: _ensure_started(deps.ledger, req, deps.planner)
+    )
+    steps = list(plan_payload["plan"])
+    results: dict[str, Any] = {}
+
+    for raw_step in steps:
+        step = dict(raw_step)
+        step_id = str(step["step_id"])
+        if step.get("kind") == "finalize":
+
+            def finalize_action(step_id: str = step_id) -> dict[str, Any]:
+                record_once(
+                    deps.ledger,
+                    req.run_id,
+                    EventType.STEP_COMPLETED,
+                    {"step_id": step_id, "result": {"final": True}},
+                    match={"step_id": step_id},
+                    actor="runtime",
+                )
+                return {"final": True}
+
+            results[step_id] = await adapter.run(f"result:{step_id}", finalize_action)
+            continue
+
+        args = resolve_args(step.get("args") or {}, results)
+        result = await _execute_tool_step(adapter, deps, req.run_id, step, args)
+        if result is None and deps.ledger.state(req.run_id).is_terminal:
+            return summarize(deps.ledger.state(req.run_id))
+        results[step_id] = result
+
+    record_once(
+        deps.ledger,
+        req.run_id,
+        EventType.RUN_COMPLETED,
+        {"steps_total": len(steps)},
+        actor="runtime",
+    )
+    return summarize(deps.ledger.state(req.run_id))
 
 
 if restate is not None:

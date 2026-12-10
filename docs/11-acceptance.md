@@ -37,9 +37,18 @@
 - 同一时段 4 并发 soak 30 分钟：**42,072 个 run，0 失败**，p95 288.06 ms，见
   [docs/reports/soak-30min.json](reports/soak-30min.json)。
 
-**不成立的条件**：该演练证明的是本地 durable 内核；**不证明**真实 Restate 服务端的
-journal 行为、HTTP/2 流控与多 worker 场景。生产前必须按 `docs/10-restate-adapter.md` 补一次
-服务端 30 分钟 + kill -9 演练。
+**补充证据（2026-12-10，真实 Restate 1.8.1 + WSL）**：
+
+- 5 步真实运行 `run_restate_5` → completed、4 次工具调用、17 条事件、链完整；
+- endpoint 被 `kill -9` 后 `run_crash_1796918788` 由 Restate 重放完成，17 条事件、
+  无失败事件、链完整；
+- 记录与命令见 [docs/reports/restate-e2e.log.md](reports/restate-e2e.log.md) 与
+  `docs/10-restate-adapter.md` §5/§6.2。
+
+**不成立的条件**：Restate 侧仍未验证**审批步骤**（endpoint 用无审批的脚本计划器）、
+多 worker/多副本、以及 30 分钟 Restate 版长跑；这些不能由本地内核的 30 分钟演练
+代替。outbox 文件数也不能作为“无重复副作用”的证据（内容哈希会覆盖同名文件），
+应以 `tool.result` 条数与 `deduped` 字段为准。
 
 ## 需求 2：MCP / Skills
 
@@ -157,8 +166,9 @@ sha256、`allowed_tools` 按角色 ∩ 可用工具、`can_approve` 要求 ≥op
 
 | 项 | 状态 | 补齐方式 |
 |---|---|---|
-| 真实 Restate 服务端 | 未验证 | WSL 起服务，按 docs/10 §7 注册端点，跑 kill -9 |
+| 真实 Restate 服务端 | 已做端到端 + kill -9；审批/长跑未验证 | 见 docs/10 §5/§6.2、[restate-e2e.log.md](reports/restate-e2e.log.md) |
+| Restate 审批路径 | 未验证 | endpoint 改用 `ScriptedPlanner(with_approval=True)`，再走 approve handler |
+| Restate 30 分钟长跑 | 未验证 | 在 WSL 用 `long_task.py` 同流程，endpoint 指向 Restate |
 | 真实 LLM 规划 | 未验证 | 给 `LLMPlanner(llm=...)` 注入模型回调 |
 | 多 worker / 多实例 | 不在范围 | 见 docs/07 边界信封 |
 | MCP 生产 server | 未验证 | 接一个真实 server，替换测试假 server |
-| 30 分钟服务端演练 | 未验证 | 用 `scripts/long_task.py` 同流程跑 Restate 版 |

@@ -348,7 +348,7 @@ def test_run_agent_restate_end_to_end_five_steps(
             {"web_search": 1, "fetch_page": 1, "summarize": 1, "send_email": 1}
         )
         assert fake.promise_calls == ["approve:s4"]
-        expected = {"plan"}
+        expected = {"plan", "result:s5"}
         for sid in ("s1", "s2", "s3", "s4"):
             expected |= {f"intent:{sid}", f"call:{sid}", f"result:{sid}"}
         assert set(fake.journal) == expected
@@ -470,10 +470,11 @@ def test_crash_replay_does_not_repeat_completed_side_effects(tmp_path: Path) -> 
         assert "call:s1" in first_executed
         assert "call:s4" not in first_executed  # 在 call:s4 处崩溃
 
-        # 第二次调用（Restate 重试语义）：s1–s3 由 ledger 跳过，intent:s4 由
-        # journal 命中，只重新执行 call:s4 / result:s4。
+        # 第二次调用（Restate 重试语义）：plan 与 s1–s3 的 result 由 journal
+        # 命中，intent:s4 也命中，只重新执行 call:s4 / result:s4，以及收尾的
+        # result:s5。
         second_executed = fake.executed[len(first_executed) :]
-        assert second_executed == ["call:s4", "result:s4"]
+        assert second_executed == ["call:s4", "result:s4", "result:s5"]
         assert gateway.attempts["web_search"] == 1
         assert gateway.attempts["fetch_page"] == 1
         assert gateway.attempts["summarize"] == 1
