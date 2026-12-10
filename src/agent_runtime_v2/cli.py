@@ -1,22 +1,149 @@
-"""命令行入口（骨架可运行部分）。
+"""命令行入口：用户管理、本地运行、审批、审计检查与离线评测。
 
-**本文件不 import restate**——保证在没装 Restate 的机器上也能跑 ``doctor`` / ``plan``。
-真正的 ``run`` / ``resume`` / ``approve`` 子命令在 M3 之后加上（它们要连 Restate 服务）。
+**本文件不 import restate**——保证在没装 Restate 的机器上也能跑 ``doctor`` / ``plan`` /
+``ledger-demo``；``run`` / ``approve`` 走进程内 ``LocalRuntime``（不连 Restate 服务）。
+
+所有子命令的 ``--help`` 均为中文。用户文件解析顺序：
+``--users-file`` > 环境变量 ``ARV2_USERS_FILE`` > ``.data/users.json``。
 """
 
 from __future__ import annotations
 
 import argparse
+import asyncio
 import json
+import os
 import platform
+import secrets
 import sys
+import tempfile
+from pathlib import Path
+from typing import Any
 
-from .audit.ledger import InMemoryLedger
+from .audit.db import Database
+from .audit.ledger import InMemoryLedger, SqliteLedger
+from .audit.side_effects import SideEffectStore
 from .config import Config, Envelope
 from .domain.events import EventType
+from .eval.datasets import ALL_TASKS
+from .eval.local_adapter import LocalHarnessAdapter, offline_tool_specs
+from .eval.runner import compare, summarize, to_markdown
+from .runtime.local import LocalRuntime, RuntimeOptions
 from .runtime.planner import ScriptedPlanner
 from .tools.builtin import BUILTIN_TOOLS
-from .tools.gateway import call_key
+from .tools.gateway import Gateway, call_key
+from .tools.permissions import Role, User, UserRegistry
+
+DEFAULT_DB = ".data/audit.db"
+DEFAULT_USERS_FILE = ".data/users.json"
+
+
+# ---------------------------------------------------------------- 公共小工具
+
+
+def _err(message: str) -> None:
+    print(f"错误：{message}", file=sys.stderr)
+
+
+def _db_url(value: str) -> str:
+    """把 ``--db`` 的路径或 URL 统一成 Database 能吃的 URL。"""
+    if value.startswith("sqlite:") or "://" in value:
+        return value
+    return f"sqlite:///{value}"
+
+
+def _users_path(args: argparse.Namespace) -> Path:
+    explicit = getattr(args, "users_file", None)
+    if explicit:
+        return Path(explicit)
+    from_env = os.getenv("ARV2_USERS_FILE")
+    if from_env:
+        return Path(from_env)
+    return Path(DEFAULT_USERS_FILE)
+
+
+def _load_registry(path: Path) -> UserRegistry | None:
+    if not path.exists():
+        _err(f"用户文件不存在：{path}（先运行 arv2 useradd 创建用户）")
+        return None
+    try:
+        return UserRegistry.load(path)
+    except ValueError as exc:
+        _err(str(exc))
+        return None
+
+
+def _open_runtime(
+    *,
+    db_url: str,
+    registry: UserRegistry,
+    planner: ScriptedPlanner,
+) -> LocalRuntime:
+    config = Config.from_env()
+    config.database_url = db_url
+    db = Database(db_url)
+    store = SideEffectStore(db)
+    gateway = Gateway(
+        BUILTIN_TOOLS,
+        allowed=frozenset(BUILTIN_TOOLS),
+        side_effects=store,
+        timeout_s=config.step_timeout_s,
+    )
+    return LocalRuntime(
+        db,
+        planner=planner,
+        gateway=gateway,
+        registry=registry,
+        config=config,
+        options=RuntimeOptions(
+            approval_timeout_s=config.approval_timeout_s,
+            tool_timeout_s=config.step_timeout_s,
+        ),
+        side_effects=store,
+    )
+
+
+def _state_payload(state: Any) -> dict[str, Any]:
+    """把 RunState 变成 CLI 可 JSON 化的摘要（不塞完整工具结果，避免输出过大）。"""
+    return {
+        "run_id": state.run_id,
+        "task": state.task,
+        "user_id": state.user_id,
+        "org_id": state.org_id,
+        "status": state.status,
+        "fence": state.fence,
+        "event_count": state.event_count,
+        "tool_calls": state.tool_calls,
+        "pending_approval": state.pending_approval,
+        "budget_exceeded": state.budget_exceeded,
+        "steps": {
+            step_id: {
+                "kind": step.kind,
+                "tool": step.tool,
+                "status": step.status,
+                "attempts": step.attempts,
+                "requires_approval": step.requires_approval,
+                "call_key": step.call_key,
+                "error": step.error,
+            }
+            for step_id, step in sorted(state.steps.items())
+        },
+        "approvals": {
+            step_id: {
+                "step_id": approval.step_id,
+                "action": approval.action,
+                "risk": approval.risk,
+                "requested_by": approval.requested_by,
+                "decision": approval.decision,
+                "resolved_by": approval.resolved_by,
+                "note": approval.note,
+            }
+            for step_id, approval in sorted(state.approvals.items())
+        },
+    }
+
+
+# ---------------------------------------------------------------- 原有子命令
 
 
 def cmd_doctor(args: argparse.Namespace) -> int:
@@ -82,29 +209,302 @@ def cmd_ledger_demo(args: argparse.Namespace) -> int:
     return 0
 
 
+# ---------------------------------------------------------------- 用户与运行
+
+
+def cmd_useradd(args: argparse.Namespace) -> int:
+    """创建用户并打印只显示一次的明文令牌（文件里只存 sha256）。"""
+    path = _users_path(args)
+    try:
+        registry = UserRegistry.load(path) if path.exists() else UserRegistry()
+    except ValueError as exc:
+        _err(str(exc))
+        return 1
+    user_id = args.user_id or f"user_{secrets.token_hex(3)}"
+    user = User(
+        id=user_id,
+        org_id=args.org,
+        role=Role(args.role),
+        display_name=args.name,
+    )
+    try:
+        token = registry.add_user(user)
+        registry.save(path)
+    except (ValueError, OSError) as exc:
+        _err(str(exc))
+        return 1
+    print(f"username: {user_id}")
+    print(f"token: {token}")
+    print("注意：token 只显示这一次，请立即妥善保存；文件里保存的是 sha256 摘要。")
+    return 0
+
+
+def _restore_env(name: str, previous: str | None) -> None:
+    if previous is None:
+        os.environ.pop(name, None)
+    else:
+        os.environ[name] = previous
+
+
+def cmd_run(args: argparse.Namespace) -> int:
+    """用令牌认证后，在本进程内执行一次 LocalRuntime 运行。"""
+    path = _users_path(args)
+    registry = _load_registry(path)
+    if registry is None:
+        return 1
+    user = registry.authenticate(args.token)
+    if user is None:
+        _err("令牌无效或用户不存在")
+        return 1
+    if args.user_id and args.user_id != user.id:
+        _err(f"令牌属于 {user.id}，不能冒充 {args.user_id}")
+        return 1
+    if args.org and args.org != user.org_id:
+        _err(f"{user.id} 无权访问 org={args.org}")
+        return 1
+
+    previous_outbox = os.environ.get("ARV2_OUTBOX_DIR")
+    if args.outbox:
+        os.environ["ARV2_OUTBOX_DIR"] = str(Path(args.outbox).resolve())
+    runtime: LocalRuntime | None = None
+    try:
+        runtime = _open_runtime(
+            db_url=_db_url(args.db),
+            registry=registry,
+            planner=ScriptedPlanner(with_approval=args.approval),
+        )
+        summary = asyncio.run(runtime.run(args.task, user_id=user.id, org_id=user.org_id))
+        state = runtime.get_state(summary["run_id"])
+    except Exception as exc:  # noqa: BLE001 - CLI 边界统一转成中文错误与退出码
+        _err(f"运行失败：{exc}")
+        return 1
+    finally:
+        if runtime is not None:
+            runtime.close()
+        _restore_env("ARV2_OUTBOX_DIR", previous_outbox)
+
+    print(json.dumps(summary, ensure_ascii=False, indent=2))
+    status = summary.get("status")
+    if status == "completed":
+        return 0
+    if status == "waiting_approval":
+        pending = state.pending_approval or "<step>"
+        print(
+            f"提示：运行 {summary['run_id']} 等待审批，请执行："
+            f"arv2 approve {summary['run_id']} {pending} --approve --token <token> --db {args.db}",
+            file=sys.stderr,
+        )
+    return 2
+
+
+def cmd_approve(args: argparse.Namespace) -> int:
+    """以审批人身份批准或拒绝某一步，然后继续执行。"""
+    path = _users_path(args)
+    registry = _load_registry(path)
+    if registry is None:
+        return 1
+    user = registry.authenticate(args.token)
+    if user is None:
+        _err("令牌无效或用户不存在")
+        return 1
+    runtime: LocalRuntime | None = None
+    try:
+        runtime = _open_runtime(
+            db_url=_db_url(args.db),
+            registry=registry,
+            planner=ScriptedPlanner(with_approval=True),
+        )
+        summary = asyncio.run(
+            runtime.approve(
+                args.run_id,
+                args.step_id,
+                decision=args.decision,
+                by=user,
+                note=args.note,
+            )
+        )
+    except (KeyError, ValueError, PermissionError, RuntimeError) as exc:
+        message = exc.args[0] if isinstance(exc, KeyError) and exc.args else str(exc)
+        _err(str(message))
+        return 1
+    finally:
+        if runtime is not None:
+            runtime.close()
+    print(json.dumps(summary, ensure_ascii=False, indent=2))
+    return 0
+
+
+def cmd_inspect(args: argparse.Namespace) -> int:
+    """查看运行投影状态；``--events`` 逐行打印事件摘要。"""
+    db = Database(_db_url(args.db))
+    try:
+        ledger = SqliteLedger(db)
+        state = ledger.state(args.run_id)
+        if state.event_count == 0:
+            _err(f"run 不存在：{args.run_id}")
+            return 1
+        if args.events:
+            for event in ledger.read(args.run_id):
+                print(f"{event.seq} {event.type} {event.actor}")
+        else:
+            print(json.dumps(_state_payload(state), ensure_ascii=False, indent=2))
+    finally:
+        db.close()
+    return 0
+
+
+def cmd_verify(args: argparse.Namespace) -> int:
+    """校验哈希链完整性。"""
+    db = Database(_db_url(args.db))
+    try:
+        ledger = SqliteLedger(db)
+        state = ledger.state(args.run_id)
+        if state.event_count == 0:
+            _err(f"run 不存在：{args.run_id}")
+            return 1
+        try:
+            ledger.verify_chain(args.run_id)
+        except Exception as exc:  # noqa: BLE001 - 链损坏时报告原文并退出 1
+            _err(f"链校验失败：{exc}")
+            return 1
+        print(f"链完整（共 {state.event_count} 条事件）")
+    finally:
+        db.close()
+    return 0
+
+
+# ---------------------------------------------------------------- 离线评测
+
+
+def cmd_bench(args: argparse.Namespace) -> int:
+    """对内置数据集跑本地实现（完全离线），输出 Markdown 报告。"""
+    tasks = list(ALL_TASKS)
+    if args.limit is not None:
+        if args.limit < 1:
+            _err("--limit 必须 >= 1")
+            return 1
+        tasks = tasks[: args.limit]
+    with tempfile.TemporaryDirectory(prefix="arv2-bench-") as tmp:
+        adapter = LocalHarnessAdapter(
+            planner=ScriptedPlanner(),
+            tools=offline_tool_specs(Path(tmp) / "outbox"),
+        )
+        rows = asyncio.run(compare(tasks, [adapter], concurrency=4))
+    markdown = to_markdown(summarize(rows))
+    print(markdown)
+    if args.out:
+        Path(args.out).write_text(markdown + "\n", encoding="utf-8")
+        print(f"报告已写入：{args.out}", file=sys.stderr)
+    if args.json:
+        Path(args.json).write_text(
+            json.dumps(rows, ensure_ascii=False, indent=2) + "\n",
+            encoding="utf-8",
+        )
+        print(f"明细已写入：{args.json}", file=sys.stderr)
+    return 0
+
+
+# ---------------------------------------------------------------- 参数解析
+
+
 def build_parser() -> argparse.ArgumentParser:
-    parser = argparse.ArgumentParser(prog="arv2", description="agent-runtime-v2（骨架）")
+    parser = argparse.ArgumentParser(prog="arv2", description="agent-runtime-v2 命令行")
     sub = parser.add_subparsers(dest="command", required=True)
 
     doctor = sub.add_parser("doctor", help="环境与边界检查")
     doctor.set_defaults(func=cmd_doctor)
 
     plan = sub.add_parser("plan", help="用确定性计划器生成计划")
-    plan.add_argument("--task", default="调研 MCP 协议的现状")
+    plan.add_argument("--task", default="调研 MCP 协议的现状", help="任务描述")
     plan.add_argument("--approval", action="store_true", help="让 send_email 步骤需要审批")
     plan.add_argument("--keys", action="store_true", help="同时预览每步的幂等键")
     plan.set_defaults(func=cmd_plan)
 
     demo = sub.add_parser("ledger-demo", help="内存账本走一遍生命周期")
-    demo.add_argument("--task", default="调研 MCP 协议的现状")
+    demo.add_argument("--task", default="调研 MCP 协议的现状", help="任务描述")
     demo.set_defaults(func=cmd_ledger_demo)
+
+    useradd = sub.add_parser("useradd", help="创建用户并打印一次性令牌")
+    useradd.add_argument("--name", required=True, help="显示名（如 张三）")
+    useradd.add_argument(
+        "--role",
+        default="operator",
+        choices=["viewer", "operator", "admin"],
+        help="角色：viewer 只读 / operator 可发邮件 / admin 全部工具",
+    )
+    useradd.add_argument("--org", default="default", help="组织 id（默认 default）")
+    useradd.add_argument("--user-id", default=None, help="用户 id（默认自动生成 user_xxxxxx）")
+    useradd.add_argument("--db", default=DEFAULT_DB, help="审计数据库路径或 URL")
+    useradd.add_argument(
+        "--users-file",
+        default=None,
+        help="用户文件（默认 .data/users.json；也可用 ARV2_USERS_FILE 指定）",
+    )
+    useradd.set_defaults(func=cmd_useradd)
+
+    run = sub.add_parser("run", help="认证后执行一次本地运行")
+    run.add_argument("task", help="任务描述")
+    run.add_argument("--token", required=True, help="useradd 输出的明文令牌")
+    run.add_argument("--user-id", default=None, help="校验令牌所属用户（可选）")
+    run.add_argument("--org", default=None, help="校验组织归属（可选）")
+    run.add_argument("--db", default=DEFAULT_DB, help="审计数据库路径或 URL")
+    run.add_argument(
+        "--users-file",
+        default=None,
+        help="用户文件（默认 .data/users.json；也可用 ARV2_USERS_FILE 指定）",
+    )
+    run.add_argument("--outbox", default=None, help="发信 outbox 目录（覆盖 ARV2_OUTBOX_DIR）")
+    run.add_argument("--approval", action="store_true", help="让 send_email 步骤先请求审批")
+    run.set_defaults(func=cmd_run)
+
+    approve = sub.add_parser("approve", help="批准或拒绝等待中的步骤")
+    approve.add_argument("run_id", help="运行 id")
+    approve.add_argument("step_id", help="等待审批的步骤 id")
+    decision = approve.add_mutually_exclusive_group(required=True)
+    decision.add_argument(
+        "--approve", dest="decision", action="store_const", const="approved", help="批准"
+    )
+    decision.add_argument(
+        "--reject", dest="decision", action="store_const", const="rejected", help="拒绝"
+    )
+    approve.add_argument("--token", required=True, help="审批人的明文令牌")
+    approve.add_argument("--note", default="", help="审批备注")
+    approve.add_argument("--db", default=DEFAULT_DB, help="审计数据库路径或 URL")
+    approve.add_argument(
+        "--users-file",
+        default=None,
+        help="用户文件（默认 .data/users.json；也可用 ARV2_USERS_FILE 指定）",
+    )
+    approve.set_defaults(func=cmd_approve)
+
+    inspect = sub.add_parser("inspect", help="查看运行状态与事件")
+    inspect.add_argument("run_id", help="运行 id")
+    inspect.add_argument("--events", action="store_true", help="逐行打印事件：seq type actor")
+    inspect.add_argument("--db", default=DEFAULT_DB, help="审计数据库路径或 URL")
+    inspect.add_argument(
+        "--users-file",
+        default=None,
+        help="用户文件（保留参数，读取审计状态本身不需要认证）",
+    )
+    inspect.set_defaults(func=cmd_inspect)
+
+    verify = sub.add_parser("verify", help="校验哈希链完整性")
+    verify.add_argument("run_id", help="运行 id")
+    verify.add_argument("--db", default=DEFAULT_DB, help="审计数据库路径或 URL")
+    verify.set_defaults(func=cmd_verify)
+
+    bench = sub.add_parser("bench", help="离线跑内置数据集并输出评测报告")
+    bench.add_argument("--limit", type=int, default=None, help="只跑前 N 条任务（默认全部 30 条）")
+    bench.add_argument("--out", default=None, help="Markdown 报告输出路径")
+    bench.add_argument("--json", default=None, help="逐任务明细 JSON 输出路径")
+    bench.set_defaults(func=cmd_bench)
     return parser
 
 
 def main(argv: list[str] | None = None) -> int:
     parser = build_parser()
     args = parser.parse_args(argv)
-    return args.func(args)
+    return int(args.func(args))
 
 
 if __name__ == "__main__":

@@ -269,10 +269,17 @@ def test_summarize_eight_metrics_and_task_grouping() -> None:
     by_task = summarize(rows, by="adapter+task")
     assert [entry["task_id"] for entry in by_task] == ["t1", "t2"]
     assert by_task[1]["n"] == 1
-    assert by_task[1]["recovery_success"] == 0.0
+    assert by_task[1]["recovery_success"] is None
 
     with pytest.raises(ValueError, match="by"):
         summarize(rows, by="task")
+
+
+def test_recovery_success_is_none_when_not_measured() -> None:
+    """没有恢复样本时报告显示"未测量"，不能把没测过写成 0%。"""
+    matrix = summarize([_row(resume_count=0)])
+    assert matrix[0]["recovery_success"] is None
+    assert "| — |" in to_markdown(matrix)
 
 
 def test_to_markdown_has_chinese_headers_and_percentages() -> None:

@@ -42,6 +42,8 @@ class RunResult:
     resume_count: int = 0
     approval_hops: int = 0
     error: str = ""
+    #: 恢复是否成功；``None`` 表示本次评测没有覆盖崩溃恢复，不能当成 0%。
+    recovery_success: bool | None = None
     # 向后兼容的新增字段：必须保留默认值，老的构造调用不用改。
     duplicate_side_effects: int = 0
     audit_complete: bool = True
@@ -58,6 +60,7 @@ class RunResult:
             "cost_usd": round(self.cost_usd, 4),
             "resume_count": self.resume_count,
             "approval_hops": self.approval_hops,
+            "recovery_success": self.recovery_success,
             "error": self.error,
             "duplicate_side_effects": self.duplicate_side_effects,
             "audit_complete": self.audit_complete,
@@ -192,11 +195,19 @@ def summarize(rows: Sequence[Mapping[str, Any]], *, by: str = "adapter") -> list
         n = len(group)
         ok_count = sum(1 for row in group if bool(row.get("ok", False)))
         resumed = [row for row in group if int(row.get("resume_count", 0)) > 0]
-        recovery = (
-            sum(1 for row in resumed if bool(row.get("ok", False))) / len(resumed)
-            if resumed
-            else 0.0
-        )
+        if resumed:
+            recovery: float | None = (
+                sum(1 for row in resumed if bool(row.get("ok", False))) / len(resumed)
+            )
+        else:
+            # 没有恢复样本时看适配器是否显式报告了恢复结果；都没有就标"未测量"，
+            # 不能把"没测过"写成 0%，那会系统性低估。
+            measured = [row for row in group if row.get("recovery_success") is not None]
+            recovery = (
+                sum(1 for row in measured if bool(row["recovery_success"])) / len(measured)
+                if measured
+                else None
+            )
         record: dict[str, Any] = {"adapter": key[0]}
         if by == "adapter+task":
             record["task_id"] = key[1]
@@ -246,6 +257,8 @@ def to_markdown(matrix: Sequence[Mapping[str, Any]]) -> str:
         label = str(row.get("adapter", ""))
         if row.get("task_id"):
             label = f"{label}/{row['task_id']}"
+        recovery = row.get("recovery_success")
+        recovery_text = "—" if recovery is None else f"{float(recovery):.1%}"
         cells = [
             label,
             str(int(row.get("n", 0))),
@@ -254,7 +267,7 @@ def to_markdown(matrix: Sequence[Mapping[str, Any]]) -> str:
             f"{float(row.get('avg_tool_calls', 0.0)):.1f}",
             f"{float(row.get('avg_wall_clock_s', 0.0)):.2f}",
             f"{float(row.get('total_cost_usd', 0.0)):.4f}",
-            f"{float(row.get('recovery_success', 0.0)):.1%}",
+            recovery_text,
             str(int(row.get("duplicate_side_effects", 0))),
             f"{float(row.get('audit_completeness', 0.0)):.1%}",
         ]
