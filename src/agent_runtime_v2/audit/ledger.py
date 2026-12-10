@@ -1,26 +1,45 @@
 """append-only 审计账本。
 
-本文件提供两样东西：
+本文件提供三样东西：
 
 1. :class:`Ledger` —— 账本契约（``Protocol``）。任何实现（内存 / SQLite / Postgres）都要满足。
-2. :class:`InMemoryLedger` —— **可运行**的参考实现，供契约测试与本地演练使用。
-
-SQLite 实现（生产路径）在 S3 补上，DDL 已在此给出，避免届时改表结构。
+2. :class:`InMemoryLedger` —— 内存参考实现，供契约测试与本地演练使用。
+3. :class:`SqliteLedger` —— **生产路径**，落盘、进程重启后仍可校验与折叠。
 
 规格：``docs/02-event-model.md``；处置决策：``docs/03-restate-mapping.md``。
 """
 
 from __future__ import annotations
 
+import json
 from collections.abc import Mapping
 from typing import Any, Protocol, runtime_checkable
 
-from ..domain.events import GENESIS, Event, InvariantError, make_event
+from ..domain.events import GENESIS, Event, EventType, InvariantError, make_event
 from ..domain.state import RunState, fold
+from .db import Database
 
 
 class LedgerError(RuntimeError):
     """账本层的可恢复错误（并发冲突、重复追加）。"""
+
+
+def check_append(previous_type: str | None, etype: str, run_id: str) -> None:
+    """写入前的结构校验，两个实现共用，保证契约一致。
+
+    三条规则都来自事件模型，而不是实现细节：
+    - 一个 run 的第一条事件必须是 ``run.created``（否则折叠时缺 run_id/org_id）；
+    - ``run.created`` 只能出现一次（重复会把已推进的状态"倒带"）；
+    - 终态之后不得再追加（I6，且不能把脏事件留在账本里）。
+    """
+    if previous_type is None:
+        if etype != EventType.RUN_CREATED:
+            raise InvariantError(f"{run_id} 的首条事件必须是 run.created，实际 {etype}（I1）")
+        return
+    if etype == EventType.RUN_CREATED:
+        raise InvariantError(f"{run_id} 已存在 run.created，不能重复创建（I1）")
+    if previous_type in EventType.TERMINAL:
+        raise InvariantError(f"{run_id} 已终止（{previous_type}），不得再追加 {etype}（I6）")
 
 
 #: SQLite 落地 DDL（S3 使用）。``payload`` 存 JSON 文本，查询时用 ``json_extract``。
@@ -103,6 +122,7 @@ class InMemoryLedger:
         actor: str = "system",
     ) -> Event:
         events = self._events.setdefault(run_id, [])
+        check_append(events[-1].type if events else None, etype, run_id)
         seq = len(events) + 1
         prev_digest = events[-1].digest if events else GENESIS
         event = make_event(
@@ -136,6 +156,124 @@ class InMemoryLedger:
         return sorted(self._events)
 
 
-#: TODO(M3): ``SqliteLedger`` —— 用 :data:`SQLITE_DDL` 落地，
-#: ``append`` 在 ``BEGIN IMMEDIATE`` 事务内分配 seq（防止并发交叉），
-#: 其余方法与 InMemoryLedger 语义一致。搬 v1 的 ``store/event_store.py`` 改造。
+class SqliteLedger:
+    """SQLite 账本。生产路径；也是崩溃演练里"重启后审计还在"的证据来源。
+
+    与 :class:`InMemoryLedger` 的语义差异只有一处：``append`` 在 ``BEGIN IMMEDIATE``
+    事务里读取上一条的 ``seq``/``digest`` 再写入，因此多进程并发追加不会出现
+    "两条事件拿到同一个 seq"或链分叉。
+    """
+
+    def __init__(self, db: Database) -> None:
+        self.db = db
+
+    def append(
+        self,
+        run_id: str,
+        etype: str,
+        payload: Mapping[str, Any] | None = None,
+        *,
+        actor: str = "system",
+    ) -> Event:
+        body = dict(payload or {})
+        with self.db.tx() as cur:
+            last = cur.execute(
+                "SELECT seq, digest, type, org_id FROM events "
+                "WHERE run_id = ? ORDER BY seq DESC LIMIT 1",
+                (run_id,),
+            ).fetchone()
+            check_append(last["type"] if last is not None else None, etype, run_id)
+            seq = int(last["seq"]) + 1 if last is not None else 1
+            prev_digest = str(last["digest"]) if last is not None else GENESIS
+            event = make_event(
+                run_id=run_id,
+                seq=seq,
+                etype=etype,
+                payload=body,
+                actor=actor,
+                prev_digest=prev_digest,
+            )
+            org_id = str(body.get("org_id") or (last["org_id"] if last is not None else ""))
+            cur.execute(
+                "INSERT INTO events "
+                "(run_id, seq, type, at, actor, payload, prev_digest, digest, org_id) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                (
+                    event.run_id,
+                    event.seq,
+                    event.type,
+                    event.at,
+                    event.actor,
+                    json.dumps(body, ensure_ascii=False, sort_keys=True, default=str),
+                    event.prev_digest,
+                    event.digest,
+                    org_id,
+                ),
+            )
+            if etype == EventType.RUN_CREATED:
+                # 登记表只服务查询；失败不影响账本（它是派生数据，可重建）。
+                cur.execute(
+                    "INSERT OR IGNORE INTO runs (run_id, org_id, user_id, task, created_at) "
+                    "VALUES (?, ?, ?, ?, ?)",
+                    (
+                        run_id,
+                        org_id,
+                        str(body.get("user_id", "")),
+                        str(body.get("task", "")),
+                        event.at,
+                    ),
+                )
+            return event
+
+    def read(self, run_id: str, after_seq: int = 0) -> list[Event]:
+        rows = self.db.query(
+            "SELECT run_id, seq, type, at, actor, payload, prev_digest, digest "
+            "FROM events WHERE run_id = ? AND seq > ? ORDER BY seq ASC",
+            (run_id, after_seq),
+        )
+        return [
+            Event(
+                run_id=row["run_id"],
+                seq=int(row["seq"]),
+                type=row["type"],
+                at=row["at"],
+                actor=row["actor"],
+                payload=json.loads(row["payload"]),
+                prev_digest=row["prev_digest"],
+                digest=row["digest"],
+            )
+            for row in rows
+        ]
+
+    def state(self, run_id: str) -> RunState:
+        state = fold(self.read(run_id))
+        if not state.run_id:
+            state.run_id = run_id
+        return state
+
+    def verify_chain(self, run_id: str) -> None:
+        """校验 I1–I3。断点会精确报出 seq，便于对账定位。"""
+        prev = GENESIS
+        expected = 1
+        for event in self.read(run_id):
+            if event.seq != expected:
+                raise InvariantError(
+                    f"{run_id} seq 不连续：期望 {expected}，实际 {event.seq}（I1）"
+                )
+            if event.prev_digest != prev:
+                raise InvariantError(f"{run_id}#{event.seq} prev_digest 断裂（I2）")
+            event.verify()  # I3
+            prev = event.digest
+            expected += 1
+
+    def runs(self) -> list[str]:
+        rows = self.db.query("SELECT DISTINCT run_id FROM events ORDER BY run_id")
+        return [str(row["run_id"]) for row in rows]
+
+    def count(self, run_id: str) -> int:
+        rows = self.db.query("SELECT COUNT(*) AS n FROM events WHERE run_id = ?", (run_id,))
+        return int(rows[0]["n"])
+
+    def rebuild_projection(self, run_id: str) -> RunState:
+        """从事件全量重算投影。与 :meth:`state` 同义，保留此名以对应 v1 的 ``rebuild``。"""
+        return self.state(run_id)

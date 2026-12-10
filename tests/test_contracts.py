@@ -126,13 +126,18 @@ def test_approval_happy_path_changes_step_status() -> None:
 
 
 def test_terminal_state_rejects_more_events() -> None:
-    """I6：终态之后不得再有业务事件。"""
+    """I6：终态之后不得再有业务事件。
+
+    R1 起在 ``append`` 入口就拦截（而不是先写一条脏事件、到折叠时才报错）：
+    账本是审计证据，不该留下"确定非法"的记录。
+    """
     ledger = InMemoryLedger()
     _created(ledger)
     ledger.append(RUN, EventType.RUN_COMPLETED, {"steps_total": 0})
-    ledger.append(RUN, EventType.STEP_STARTED, {"step_id": "s1"})
     with pytest.raises(InvariantError, match="I6"):
-        ledger.state(RUN)
+        ledger.append(RUN, EventType.STEP_STARTED, {"step_id": "s1"})
+    assert len(ledger.read(RUN)) == 2
+    assert ledger.state(RUN).status == "completed"
 
 
 def test_fence_must_increase() -> None:
