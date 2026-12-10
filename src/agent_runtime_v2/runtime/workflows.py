@@ -1,53 +1,232 @@
-"""一个 run 的控制流（Restate workflow）。
+"""编排：一个 run 的完整生命周期（Restate Workflow 的本地等价物）。
 
-**骨架说明**：本文件当前只有契约与注释，不含实现。落地顺序见 ``HANDOFF.md`` 的 S2 → S3 → S4。
+生命周期（docs/01 §3）::
 
-控制流长这样（三个 durable 边界，见 docs/03 的"双写陷阱"）::
+    run.created → run.claimed → plan.ready → [per step: intent → call → result → completed]
+    → run.completed | run.failed | run.cancelled
+    有审批的步骤在 call 之前插入 approval.requested → (挂起) → approval.resolved
 
-    intent  = ctx.run("intent:"+sid,  record_intent)      # 写审计：我要发出去了
-    result  = ctx.run("call:"+sid,    gateway.invoke)     # 真正产生副作用（恰好一次）
-    ledger  = ctx.run("result:"+sid,  record_result)      # 写审计：发出去的结果
+**取消语义**：审批被拒即取消整个 run（不是只跳过这一步）。理由：需要审批的步骤通常是
+"对外发信"这类不可撤回动作，拒绝意味着人判断这条路线不该走，继续执行后续步骤没有意义。
 
-⚠️ 三个 ``ctx.run`` 的闭包**不得捕获可变状态**（重放时用的是当时的闭包，捕获内存变量会漂移）。
-参数一律从 ``ctx`` 或不可变快照里取。
+**恢复语义**：函数从头执行，所有"写"都经过 durable 段或 ``record_once``，因此恢复是安全的；
+``Suspended`` 会一路抛到 ``LocalRuntime``，让 run 停在 waiting_approval。
 """
 
 from __future__ import annotations
 
 from collections.abc import Mapping
+from dataclasses import dataclass
 from typing import Any
 
-#: 在 Restate 里注册的 workflow 名。
+from ..audit.ledger import Ledger
+from ..domain.events import EventType
+from ..domain.state import STEP_DONE, STEP_FAILED, RunState
+from ..tools.gateway import Gateway
+from .gates import await_approval
+from .planner import Plan, validate_plan
+from .recording import record_once
+from .steps import StepError, execute_step
+
 WORKFLOW_NAME = "AgentRun"
 
 
-class RunRequest(dict):
-    """提交任务的入参（dict 子类，方便直接作为 Restate 的 payload）。"""
+@dataclass(slots=True)
+class RuntimeDeps:
+    """运行期依赖。显式注入（而不是全局单例），测试里就能换成故障网关。"""
+
+    ledger: Ledger
+    gateway: Gateway
+    planner: Any
+    approval_timeout_s: float = 24 * 60 * 60
+    registry: Any = None
+    config: Any = None
 
 
-async def run_agent(ctx: Any, req: Mapping[str, Any]) -> dict[str, Any]:
-    """执行一个任务。返回 ``{"status": ..., "steps": ..., "tool_calls": ...}``。
+@dataclass(slots=True)
+class RunRequest:
+    """提交给 workflow 的入参。``run_id`` 由调用方生成，保证提交幂等。"""
 
-    TODO(M3): 接入 Restate 后按下列骨架实现（局部函数即 durable 边界）::
+    run_id: str
+    task: str
+    user_id: str
+    org_id: str
 
-        run_id = ctx.key
-        ledger.append(run_id, EventType.RUN_CREATED, {...})
-        ledger.append(run_id, EventType.RUN_CLAIMED, {"fence": 1, "owner": ctx.instance_id})
+    def as_dict(self) -> dict[str, str]:
+        return {
+            "run_id": self.run_id,
+            "task": self.task,
+            "user_id": self.user_id,
+            "org_id": self.org_id,
+        }
 
-        plan = await ctx.run("plan", lambda: planner.plan(req["task"]))
-        ledger.append(run_id, EventType.PLAN_READY, {"plan": plan.as_dict()})
 
-        for step in plan:
-            if step.requires_approval:
-                ok = await gates.await_approval(ctx, step.step_id)
-                if not ok:
-                    ledger.append(run_id, EventType.RUN_CANCELLED, {"reason": "approval_rejected"})
-                    return {"status": "cancelled"}
-            await steps.execute_step(ctx, step)
+def summarize(state: RunState) -> dict[str, Any]:
+    """给 CLI/评测的稳定摘要（字段名被 eval/runner 依赖，改动要同步）。"""
+    return {
+        "run_id": state.run_id,
+        "status": state.status,
+        "task": state.task,
+        "steps": {sid: step.status for sid, step in state.steps.items()},
+        "tool_calls": len(state.results),
+        "event_count": state.event_count,
+    }
 
-        ledger.append(run_id, EventType.RUN_COMPLETED, {"steps_total": len(plan)})
-        return {"status": "completed", "steps": len(plan)}
 
-    TODO(S3): 崩溃恢复时**先查** ``state.orphan_intents``，命中则走对账分支而不是重放。
-    """
-    raise NotImplementedError("M3/S2：控制流待接入 Restate，见 HANDOFF.md 的开工顺序")
+def _plan_as_dict(plan: Any) -> dict[str, Any]:
+    if isinstance(plan, Plan):
+        return plan.as_dict()
+    if isinstance(plan, Mapping):
+        return dict(plan)
+    raise TypeError(f"planner 返回了不支持的 Plan 类型：{type(plan).__name__}")
+
+
+async def _plan(ctx: Any, task: str, deps: RuntimeDeps) -> dict[str, Any]:
+    """durable 地生成计划。``planner.plan`` 允许同步（脚本）或异步（LLM）。"""
+
+    async def generate() -> dict[str, Any]:
+        produced = deps.planner.plan(task)
+        if hasattr(produced, "__await__"):
+            produced = await produced
+        return _plan_as_dict(produced)
+
+    plan = await ctx.run("plan", generate)
+    if not isinstance(plan, Mapping):
+        raise TypeError(f"durable 计划应为 dict，实际 {type(plan).__name__}")
+    steps = plan.get("steps")
+    if not isinstance(steps, list):
+        raise TypeError("计划缺少 steps 列表")
+    validate_plan(
+        [PlanStepProxy(step) for step in steps],
+        max_steps=(deps.config.envelope.max_steps_per_run if deps.config else 100),
+    )
+    return dict(plan)
+
+
+class PlanStepProxy:
+    """把已经序列化的计划步骤还原成 validate_plan 需要的属性视图。"""
+
+    __slots__ = ("args", "kind", "requires_approval", "step_id", "tool")
+
+    def __init__(self, raw: Any) -> None:
+        if not isinstance(raw, Mapping):
+            raise TypeError("计划步骤必须是对象")
+        self.step_id = str(raw.get("step_id", ""))
+        self.kind = str(raw.get("kind", "tool"))
+        self.tool = raw.get("tool")
+        self.args = raw.get("args") or {}
+        self.requires_approval = bool(raw.get("requires_approval", False))
+
+
+async def run_agent(ctx: Any, req: Mapping[str, Any] | RunRequest, deps: RuntimeDeps) -> dict[str, Any]:
+    """执行整个 run（可被重复调用：恢复时从头跑，靠 durable 段跳过已完成工作）。"""
+    request = req if isinstance(req, RunRequest) else RunRequest(**req)
+    run_id = request.run_id
+    state = deps.ledger.state(run_id)
+    if state.is_terminal:
+        return summarize(state)
+
+    if state.event_count == 0:
+        record_once(
+            deps.ledger,
+            run_id,
+            EventType.RUN_CREATED,
+            {"task": request.task, "user_id": request.user_id, "org_id": request.org_id},
+            match={"run_id": run_id},
+            actor=request.user_id,
+        )
+        state = deps.ledger.state(run_id)
+
+    if state.fence == 0:
+        record_once(
+            deps.ledger,
+            run_id,
+            EventType.RUN_CLAIMED,
+            {"fence": 1, "worker": "local"},
+            match={"worker": "local"},
+        )
+        state = deps.ledger.state(run_id)
+
+    # 投影里的 plan 是步骤列表（fold 只保留规划动作，不保留 model 元数据）。
+    if state.plan:
+        plan: dict[str, Any] = {"steps": list(state.plan)}
+    else:
+        plan = await _plan(ctx, request.task, deps)
+        record_once(
+            deps.ledger,
+            run_id,
+            EventType.PLAN_READY,
+            {
+                "plan": plan.get("steps", []),
+                "model": plan.get("model", "unknown"),
+                "harness": plan.get("harness", "agent-runtime-v2"),
+            },
+            match={"model": plan.get("model", "unknown")},
+        )
+        state = deps.ledger.state(run_id)
+
+    steps: list[dict[str, Any]] = list(plan.get("steps", []))
+    for raw in steps:
+        step_id = str(raw.get("step_id", ""))
+        step_state = state.steps.get(step_id)
+        if step_state is not None and step_state.status == STEP_DONE:
+            continue
+        if step_state is not None and step_state.status == STEP_FAILED:
+            return summarize(state)
+
+        proxy = PlanStepProxy(raw)
+        if proxy.requires_approval:
+            approved = await await_approval(
+                ctx,
+                run_id=run_id,
+                ledger=deps.ledger,
+                step_id=step_id,
+                action=f"调用工具 {proxy.tool} 执行步骤 {step_id}",
+                risk=str(raw.get("risk", "medium")),
+                timeout_s=deps.approval_timeout_s,
+            )
+            if not approved:
+                record_once(
+                    deps.ledger,
+                    run_id,
+                    EventType.RUN_CANCELLED,
+                    {"reason": "approval_rejected", "step_id": step_id},
+                    match={"step_id": step_id},
+                )
+                return summarize(deps.ledger.state(run_id))
+
+        # 已完成步骤的结果从投影取（step.completed 里带了 result），供 $from 引用。
+        step_results = {
+            sid: entry.result
+            for sid, entry in state.steps.items()
+            if entry.status == STEP_DONE and entry.result
+        }
+        try:
+            await execute_step(
+                ctx,
+                proxy,  # type: ignore[arg-type] - 属性视图，duck typing
+                run_id=run_id,
+                ledger=deps.ledger,
+                gateway=deps.gateway,
+                results=step_results,
+            )
+        except StepError as exc:
+            record_once(
+                deps.ledger,
+                run_id,
+                EventType.RUN_FAILED,
+                {"error": str(exc)[:2000], "step_id": exc.step_id},
+                match={"step_id": exc.step_id},
+            )
+            return summarize(deps.ledger.state(run_id))
+        # 立即刷新投影，下一步的参数解析能引用刚完成的结果。
+        state = deps.ledger.state(run_id)
+
+    record_once(
+        deps.ledger,
+        run_id,
+        EventType.RUN_COMPLETED,
+        {"steps_total": len(steps)},
+        match={"steps_total": len(steps)},
+    )
+    return summarize(deps.ledger.state(run_id))
