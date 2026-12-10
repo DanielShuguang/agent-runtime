@@ -82,6 +82,25 @@ def test_tool_failure_maps_to_failed_status(tmp_path):
     assert result.audit_complete is True
 
 
+def test_auto_approve_runs_through_approval_gate(tmp_path):
+    """对比矩阵里的审批变体：自动批准后仍完成，并记一次审批跳数。"""
+    adapter = LocalHarnessAdapter(
+        planner=ScriptedPlanner(with_approval=True),
+        tools=offline_tool_specs(tmp_path / "outbox"),
+        name="local-approval",
+        auto_approve=True,
+    )
+    assert adapter.name == "local-approval"
+    result = asyncio.run(adapter.run(Task("t_approve", "查资料并总结")))
+
+    assert result.ok is True
+    assert result.final_output["status"] == "completed"
+    assert result.tool_calls == 4
+    assert result.approval_hops == 1
+    assert result.duplicate_side_effects == 0
+    assert result.audit_complete is True
+
+
 def test_cancel_is_noop(tmp_path):
     adapter = make_adapter(tmp_path)
 

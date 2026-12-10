@@ -25,11 +25,13 @@ from typing import Any
 from ..audit.db import Database
 from ..audit.side_effects import SideEffectStore
 from ..config import Config
+from ..domain.state import STATUS_WAITING_APPROVAL
 from ..runtime.local import LocalRuntime, RuntimeOptions
 from ..runtime.planner import ScriptedPlanner
 from ..tools.builtin import BUILTIN_TOOLS
 from ..tools.builtin import summarize as builtin_summarize
 from ..tools.gateway import Gateway, ToolSpec
+from ..tools.permissions import Role, User
 from .runner import HarnessAdapter, RunResult, Task
 
 logger = logging.getLogger(__name__)
@@ -50,12 +52,18 @@ class LocalHarnessAdapter(HarnessAdapter):
         user_id: str = "eval_user",
         org_id: str = "default",
         tool_timeout_s: float = 30.0,
+        name: str | None = None,
+        auto_approve: bool = False,
     ) -> None:
         self.planner = planner or ScriptedPlanner()
         self.tools = dict(tools) if tools is not None else dict(BUILTIN_TOOLS)
         self.user_id = user_id
         self.org_id = org_id
         self.tool_timeout_s = tool_timeout_s
+        #: 允许同一份实现以不同名字进入对比矩阵（如"需审批"与"免审批"两种 harness）。
+        self.name = name or type(self).name
+        #: 评测专用：遇到审批请求时自动以 operator 身份批准，用于量化审批路径开销。
+        self.auto_approve = auto_approve
 
     async def run(self, task: Task) -> RunResult:
         started = time.perf_counter()
@@ -84,6 +92,26 @@ class LocalHarnessAdapter(HarnessAdapter):
             )
             summary = await runtime.run(task.prompt, user_id=self.user_id, org_id=self.org_id)
             run_id = summary["run_id"]
+            approval_hops = 0
+            if self.auto_approve:
+                approver = User(
+                    id="eval_approver",
+                    org_id=self.org_id,
+                    role=Role.OPERATOR,
+                    display_name="评测自动审批人",
+                )
+                for _ in range(20):  # 防御性上限：每次只批当前一个待审步骤
+                    state = runtime.get_state(run_id)
+                    if state.status != STATUS_WAITING_APPROVAL:
+                        break
+                    pending = state.pending_approval
+                    if pending is None:
+                        break
+                    await runtime.approve(
+                        run_id, pending, decision="approved", by=approver, note="评测自动审批"
+                    )
+                    approval_hops += 1
+                summary = await runtime.execute(run_id)
             state = runtime.get_state(run_id)
             audit_complete = True
             try:
@@ -103,6 +131,7 @@ class LocalHarnessAdapter(HarnessAdapter):
                 cost_usd=0.0,
                 duplicate_side_effects=0,
                 audit_complete=audit_complete,
+                approval_hops=approval_hops,
                 recovery_success=None,
             )
         except Exception as exc:
