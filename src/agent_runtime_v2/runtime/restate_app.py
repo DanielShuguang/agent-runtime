@@ -144,6 +144,8 @@ def build_deps(
     planner: Any = None,
     registry: Any = None,
     approval: bool = False,
+    slow_seconds: float = 0.0,
+    slow_steps: int = 6,
 ) -> RuntimeDeps:
     """装配默认依赖：SQLite ledger + 内建工具 + 脚本规划器。
 
@@ -154,6 +156,10 @@ def build_deps(
     ``approval=True`` 时使用 ``ScriptedPlanner(with_approval=True)``，第 4 步
     ``send_email`` 会等待审批 promise；``scripts/restate_serve.py`` 通过环境变量
     ``ARV2_RESTATE_APPROVAL=1`` 打开它，用于验证 ``AgentRun.approve`` 的真实路径。
+
+    ``slow_seconds > 0`` 时换成长任务计划：``slow_steps`` 步、每步一个
+    ``slow_probe`` 工具调用、sleep ``slow_seconds`` 秒，用于在真实 Restate 上
+    跑 30 分钟以上的长任务（时间预算与恢复演练）。
     """
 
     cfg = config or Config.from_env()
@@ -163,10 +169,15 @@ def build_deps(
     gateway = Gateway(side_effects=SideEffectStore(database))
     for spec in BUILTIN_TOOLS.values():
         gateway.register(spec)
+    if slow_seconds > 0:
+        gateway.register(_slow_probe_spec())
     # Gateway 默认 allowed 为空；单机/自托管场景放开全部已注册的内建工具。
+    # 必须在注册完 slow_probe **之后**再取快照，否则长任务会被权限误拦。
     gateway.allowed = frozenset(gateway.tools)
 
-    if planner is None:
+    if slow_seconds > 0:
+        planner = _SlowPlanner(seconds=float(slow_seconds), steps=max(1, int(slow_steps)))
+    elif planner is None:
         planner = ScriptedPlanner(with_approval=approval)
     return RuntimeDeps(
         ledger=ledger,
@@ -176,6 +187,67 @@ def build_deps(
         registry=registry,
         config=cfg,
     )
+
+
+def _slow_probe_spec() -> Any:
+    """长任务演练用的探针工具：只 sleep，不产生外部副作用。"""
+
+    from ..tools.gateway import ToolSpec
+
+    async def slow_probe(index: int, seconds: float) -> dict[str, Any]:
+        import asyncio
+
+        await asyncio.sleep(seconds)
+        return {"index": index, "slept_s": seconds}
+
+    return ToolSpec(
+        name="slow_probe",
+        required=("index", "seconds"),
+        side_effect=False,
+        fn=slow_probe,
+        description="长任务演练探针：sleep 指定秒数后返回，不产生副作用",
+    )
+
+
+class _SlowPlanner:
+    """生成 ``slow_steps`` 个 slow_probe 步骤的长任务计划。"""
+
+    def __init__(self, *, seconds: float, steps: int) -> None:
+        self._seconds = float(seconds)
+        self._steps = int(steps)
+
+    def plan(self, task: str) -> Any:
+        from .planner import Plan, Step
+
+        steps = [
+            Step(
+                f"s{i}",
+                tool="slow_probe",
+                args={"index": i, "seconds": self._seconds},
+            )
+            for i in range(1, self._steps + 1)
+        ]
+        return Plan(steps=steps, model=f"slow-{int(self._seconds)}s", harness="agent-runtime-v2")
+
+    def plan_with_context(self, task: str, context: str, *, user_id: str = "") -> Any:
+        return self.plan(task)
+
+    def revise(self, task: str, plan: Any, feedback: str) -> Any:
+        return self.plan(task)
+
+
+def _env_float(name: str, default: float) -> float:
+    try:
+        return float(os.environ.get(name, "") or default)
+    except ValueError:
+        return default
+
+
+def _env_int(name: str, default: int) -> int:
+    try:
+        return int(os.environ.get(name, "") or default)
+    except ValueError:
+        return default
 
 
 def _ensure_started(ledger: Any, req: RunRequest, planner: Any) -> dict[str, Any]:
@@ -333,7 +405,10 @@ async def _execute_tool_step(
     async def call_action() -> dict[str, Any]:
         try:
             result = await deps.gateway.invoke(tool, args, idempotency_key=key)
-        except ToolError as exc:
+        except (ToolError, PermissionError) as exc:
+            # 权限拒绝、参数错误、超时都是**确定性失败**：必须记成可重放的
+            # journal 值（ok=False），否则 Restate 会把异常当作瞬时故障无限
+            # 重试，整个 run 卡在 call 步骤上。
             return {"ok": False, "error": str(exc)}
         return {"ok": True, "result": result}
 
@@ -402,7 +477,15 @@ async def run_agent_restate(ctx: Any, req: RunRequest, deps: RuntimeDeps) -> dic
     plan_payload = await adapter.run(
         "plan", lambda: _ensure_started(deps.ledger, req, deps.planner)
     )
-    steps = list(plan_payload["plan"])
+    # 计划以审计账本中的 plan.ready 为准：它由同一个 durable action 幂等写入，
+    # 重放时即使 journal 值形状异常，也不会让控制流分叉。
+    planned = find_matching(deps.ledger, req.run_id, EventType.PLAN_READY)
+    if planned is not None:
+        steps = list((planned.payload or {}).get("plan") or [])
+    elif isinstance(plan_payload, Mapping):
+        steps = list(plan_payload.get("plan") or [])
+    else:
+        steps = []
     results: dict[str, Any] = {}
 
     for raw_step in steps:
@@ -462,7 +545,14 @@ if restate is not None:
                     "true",
                     "yes",
                 }
-                self._deps = build_deps(self._config, approval=approval)
+                slow_seconds = _env_float("ARV2_RESTATE_SLOW_SECONDS", 0.0)
+                slow_steps = _env_int("ARV2_RESTATE_SLOW_STEPS", 6)
+                self._deps = build_deps(
+                    self._config,
+                    approval=approval,
+                    slow_seconds=slow_seconds,
+                    slow_steps=slow_steps,
+                )
             return self._deps
 
         async def run(  # type: ignore[override]

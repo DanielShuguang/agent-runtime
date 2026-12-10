@@ -283,6 +283,15 @@ def test_build_deps_wires_sqlite_and_builtin_tools(tmp_path: Path) -> None:
     finally:
         approval.ledger.db.close()
 
+    # 长任务模式：slow_steps 个 slow_probe 步骤，工具已注册。
+    slow = build_deps(config, slow_seconds=0.01, slow_steps=3)
+    try:
+        assert "slow_probe" in slow.gateway.tools
+        plan = slow.planner.plan("长任务")
+        assert [step.tool for step in plan.steps] == ["slow_probe"] * 3
+    finally:
+        slow.ledger.db.close()
+
 
 def test_agent_run_workflow_handler_uses_injected_deps(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
