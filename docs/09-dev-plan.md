@@ -65,32 +65,34 @@ class Gateway:
 ### 本地 durable 内核
 
 ```python
-class Journal:                        # runtime/journal.py
-    def get(self, run_id: str, key: str) -> Any | None
-    def put(self, run_id: str, key: str, value: Any) -> None
+class Journal:                        # audit/durable.py
+    def get_row(self, run_id: str, step_key: str) -> tuple[bool, Any]
+    def put(self, run_id: str, step_key: str, value: Any) -> bool   # 先写者优先
 
 class LocalDurableContext:
     run_id: str
-    async def run(self, key: str, fn: Callable[[], Any]) -> Any
-    async def promise(self, name: str, *, timeout_s: int) -> Mapping[str, Any]
+    async def run(self, name: str, fn: Callable[..., Any], *args, **kwargs) -> Any
+    async def promise(self, name: str, timeout_s: float | None = None) -> Any
 ```
 
-**约定**：`ctx.run` 的 key 必须确定性；重放命中直接返回、**不执行 fn**；
-`promise` 未决时抛 `Suspended`（挂起不占算力），恢复时重新进入 `run_agent`；
-所有审计 append 本身必须包在 `ctx.run` 里（双写陷阱）。
+**约定**：`ctx.run` 的 name 在同一次 run 内必须唯一（Restate 重放同样依赖这一点）；
+重放命中直接返回、**不执行 fn**；`promise` 未决时抛 `Suspended`（挂起不占算力），
+超时抛 `TimeoutError` 由调用方解释成"默认拒绝"；审计 append 必须发生在 `ctx.run` 里（双写陷阱）。
 
 ### 权限
 
 ```python
 class Role(StrEnum): ADMIN, OPERATOR, VIEWER
-class User: user_id, org_id, role, token, display_name
+class User: id, org_id, role, display_name          # 不含 token
 class UserRegistry:
-    def authenticate(self, token: str) -> User
-    def allowed_tools(self, user: User) -> frozenset[str]
-    def can_approve(self, user: User, tool: str) -> bool
+    def add_user(self, user, *, extra_tools=(), denied_tools=()) -> str  # 返回明文 token（仅此一次）
+    def authenticate(self, token: str) -> User | None
+    def allowed_tools(self, user: User, *, available=None) -> frozenset[str]
+    def can_approve(self, user: User) -> bool
 ```
 
-**约定**：没有"查全部用户"的接口；token 只存 sha256；越权抛 `PermissionError` 并由调用方落审计。
+**约定**：没有"查全部用户"的接口；表里只存 `sha256(token)`；跨 org 一律 `PermissionError`，
+由调用方落审计。审批权限是"角色 ≥ operator 且同 org"，在写信号前校验。
 
 ## 每轮审查清单
 
@@ -108,3 +110,20 @@ class UserRegistry:
 | Restate Windows 无二进制、WSL 下载失败 | R3 的本地 durable 内核保证语义可验收；Restate 适配层保持隔离（`runtime/restate_app.py`），在 R10 如实记录烟雾测试结果 |
 | Python 3.14 与第三方 SDK 不兼容 | 全部核心逻辑仅用标准库；SDK 作为可选依赖 |
 | 时间不足 | 按 `docs/04` 的砍范围顺序：先砍 M8 花哨部分，再砍摘要，再砍 M5 到两角色；**不砍 M3/M7** |
+
+## 进度记录
+
+| 轮次 | 范围 | 状态 | 证据 |
+|---|---|---|---|
+| R1 | SQLite 存储基座 + 哈希链账本 | 已完成并提交（9764905） | `tests/test_storage.py`（8 项：并发 seq、篡改检测、终态拒绝、副作用表） |
+| R2 | 工具网关 + 内置工具 + MCP + 权限 | 已完成并提交（fdc71db） | `tests/test_tools.py`（17 项）、`tests/test_mcp.py`（14 项） |
+| R3 | 本地 durable 内核 + 编排 + 审批 | 已完成并提交（5fffeec） | `tests/test_runtime.py`（10 项，含崩溃重放不重复发信） |
+| R5 | LLM Planner（JSON 解析、单次重试、revise） | 已完成并提交（beaca68） | `tests/test_planner_llm.py`（25 项，全部假 llm） |
+| R6 | 长期记忆（事实 + 情节，用户隔离） | 已完成并提交（cf9d717） | `tests/test_memory.py`（10 项） |
+| R7 | 评测执行器与打分器 | 已完成并提交（79ff1a5） | `tests/test_eval.py`（14 项） |
+| R4 | Restate 适配层 | 未开始 | 计划用 `restate-sdk 1.6.0` + `create_test_harness` |
+| R8 | CLI（run/approve/inspect）与可观测 | 未开始 | — |
+| R9 | 长任务、并发、30 分钟 soak | 未开始 | — |
+| R10 | 文档、验收报告、Restate 说明 | 未开始 | — |
+
+当前全量：110 个测试通过，`ruff check src tests` 全绿（2026-12-10）。
