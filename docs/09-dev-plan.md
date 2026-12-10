@@ -121,7 +121,7 @@ class UserRegistry:
 | R5 | LLM Planner（JSON 解析、单次重试、revise） | 已完成并提交（beaca68） | `tests/test_planner_llm.py`（25 项，全部假 llm） |
 | R6 | 长期记忆（事实 + 情节，用户隔离） | 已完成并提交（cf9d717） | `tests/test_memory.py`（10 项） |
 | R7 | 评测执行器与打分器 | 已完成并提交（79ff1a5） | `tests/test_eval.py`（14 项） |
-| R4 | Restate 适配层 | 已完成并提交（476a1d8）；**2026-12-10 已连真实 Restate 1.8.1 跑通 5 步 + kill -9 恢复**（审批与长跑未验证） | `tests/test_restate_adapter.py`（17 项，假 Context）＋ `docs/reports/restate-e2e.log.md` |
+| R4 | Restate 适配层 | 已完成并提交（476a1d8）；**2026-12-10 已连真实 Restate 1.8.1 跑通 5 步 + kill -9 恢复 + 审批通过/拒绝**（30 分钟长跑未验证） | `tests/test_restate_adapter.py`（17 项，假 Context）＋ `docs/reports/restate-e2e.log.md` |
 | R8 | CLI（run/approve/inspect/verify/bench）与可观测 | 已完成并提交（995cc4d） | `tests/test_cli.py`（10 项）、`tests/test_local_adapter.py`（7 项） |
 | R9 | 技能包、长任务、并发与 30 分钟 soak | 已完成并提交（2078325） | `tests/test_skills.py`（26 项）、`tests/test_concurrency.py`（2 项）、soak/长跑报告 |
 | R7+ | 可替换 harness 对比矩阵 | 已完成并提交（bb80b3f） | `scripts/bench_matrix.py`、`docs/benchmark-report.md` |

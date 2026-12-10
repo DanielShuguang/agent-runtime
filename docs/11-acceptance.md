@@ -42,12 +42,13 @@
 - 5 步真实运行 `run_restate_5` → completed、4 次工具调用、17 条事件、链完整；
 - endpoint 被 `kill -9` 后 `run_crash_1796918788` 由 Restate 重放完成，17 条事件、
   无失败事件、链完整；
+- 审批通过/拒绝：`run_approval_2`（waiting_approval → approve → completed，19 条事件）、
+  `run_approval_3`（rejected → cancelled，未执行 send_email）；
 - 记录与命令见 [docs/reports/restate-e2e.log.md](reports/restate-e2e.log.md) 与
   `docs/10-restate-adapter.md` §5/§6.2。
 
-**不成立的条件**：Restate 侧仍未验证**审批步骤**（endpoint 用无审批的脚本计划器）、
-多 worker/多副本、以及 30 分钟 Restate 版长跑；这些不能由本地内核的 30 分钟演练
-代替。outbox 文件数也不能作为“无重复副作用”的证据（内容哈希会覆盖同名文件），
+**不成立的条件**：Restate 侧仍未验证 **30 分钟长跑**与多 worker/多副本；
+outbox 文件数也不能作为“无重复副作用”的证据（内容哈希会覆盖同名文件），
 应以 `tool.result` 条数与 `deduped` 字段为准。
 
 ## 需求 2：MCP / Skills
@@ -166,9 +167,8 @@ sha256、`allowed_tools` 按角色 ∩ 可用工具、`can_approve` 要求 ≥op
 
 | 项 | 状态 | 补齐方式 |
 |---|---|---|
-| 真实 Restate 服务端 | 已做端到端 + kill -9；审批/长跑未验证 | 见 docs/10 §5/§6.2、[restate-e2e.log.md](reports/restate-e2e.log.md) |
-| Restate 审批路径 | 未验证 | endpoint 改用 `ScriptedPlanner(with_approval=True)`，再走 approve handler |
-| Restate 30 分钟长跑 | 未验证 | 在 WSL 用 `long_task.py` 同流程，endpoint 指向 Restate |
+| 真实 Restate 服务端 | 已做端到端、kill -9、审批通过/拒绝；长跑未验证 | 见 docs/10 §5/§6.2、[restate-e2e.log.md](reports/restate-e2e.log.md) |
+| Restate 30 分钟长跑 | 未验证 | 在 WSL 用慢工具装配 endpoint，跑 30 分钟长任务 |
 | 真实 LLM 规划 | 未验证 | 给 `LLMPlanner(llm=...)` 注入模型回调 |
 | 多 worker / 多实例 | 不在范围 | 见 docs/07 边界信封 |
 | MCP 生产 server | 未验证 | 接一个真实 server，替换测试假 server |

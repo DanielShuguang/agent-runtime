@@ -70,12 +70,52 @@ endpoint 已恢复，等待 Restate 重放 ...
 outbox_before=1 outbox_after=1 新增=0
 ```
 
-结论与注意：
+endpoint 在调用中途被 `kill -9`，由 Restate 重放后完成；审计中只有一条 s4
+`tool.result`，无 `step.failed`/`run.failed`。
+
+## 4. 审批路径（ARV2_RESTATE_APPROVAL=1）
+
+### 4.1 通过（run_approval_2）
+
+任务：「Python 官方教程 入门」。
+
+```text
+== 审批前 ==
+status=waiting_approval event_count=14 pending_approval=s4
+s4 status=awaiting_approval requires_approval=true
+
+$ POST /AgentRun/run_approval_2/approve
+{"step_id":"s4","decision":"approved","signal":"approve:s4"}
+
+== run 响应 ==
+{"run_id":"run_approval_2","status":"completed",
+ "steps":{"s1":"done","s2":"done","s3":"done","s4":"done","s5":"done"},
+ "tool_calls":4,"event_count":19}
+链完整（共 19 条事件）
+approvals.s4 = approved by alice（note: 真实 Restate 审批演练）
+```
+
+### 4.2 拒绝（run_approval_3）
+
+```text
+$ POST /AgentRun/run_approval_3/approve
+{"step_id":"s4","decision":"rejected","signal":"approve:s4"}
+
+结果：status=cancelled，s4=failed（未执行 send_email），16 条事件，链完整。
+```
+
+第一次尝试 `run_approval_1` 因 s2 `fetch_page` 对 restate.dev 返回 403 而在
+审批前失败，说明“工具失败 → run.failed”也按预期落账；换用可抓取的
+docs.python.org 后通过。
+
+## 5. 结论与注意
 
 - endpoint 被 kill 后由 Restate 重放并完成，审计链完整、无失败事件。
-- 该任务与 `run_restate_5` 抓到同一页面、摘要相同，`send_email` 的确定性
+- workflow 挂起在审批 promise 上，shared handler `approve` 解析后 run 继续，
+  审计里 `approval.requested`/`approval.resolved` 各一条。
+- 该崩溃任务与 `run_restate_5` 抓到同一页面、摘要相同，`send_email` 的确定性
   `external_id` 相同（`mail_0451cac57beaffa27a91`），outbox 文件被内容覆盖，
-  所以“文件数不变”不能单独作为“没有重复发送”的证据；本轮的判断依据是事件流
-  中只有一条 `tool.result`（s4）且 `deduped` 字段与文件内容一致。
+  所以“文件数不变”不能单独作为“没有重复发送”的证据；判断依据是事件流中只有
+  一条 `tool.result`（s4）且 `deduped` 字段与文件内容一致。
 - 更窄的“外部副作用已发生、journal 尚未记录”窗口由本地子进程测试
   `test_real_process_crash_does_not_duplicate_email` 覆盖。

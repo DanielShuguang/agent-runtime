@@ -273,6 +273,16 @@ def test_build_deps_wires_sqlite_and_builtin_tools(tmp_path: Path) -> None:
     finally:
         override.ledger.db.close()
 
+    # approval=True 时第 4 步需要审批，这是 Restate approve handler 的实测入口。
+    approval = build_deps(config, approval=True)
+    try:
+        plan = approval.planner.plan("测试审批计划")
+        assert [step.step_id for step in plan.steps] == ["s1", "s2", "s3", "s4", "s5"]
+        assert plan.steps[3].requires_approval is True
+        assert plan.steps[3].tool == "send_email"
+    finally:
+        approval.ledger.db.close()
+
 
 def test_agent_run_workflow_handler_uses_injected_deps(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch

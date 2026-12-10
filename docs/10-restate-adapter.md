@@ -175,9 +175,16 @@ scripts/restate_wsl.sh verify  run_demo
 scripts/restate_wsl.sh approve run_demo s4 approved --by alice
 ```
 
-注意：`--approval`（审批计划器）与 `restate_serve.py` 默认的
-`ScriptedPlanner` 不同，当前 endpoint 用后者；审批路径的 Restate 实测需要给
-`build_deps` 传 `ScriptedPlanner(with_approval=True)`，本轮未做。
+注意：`restate_serve.py` 默认用 `ScriptedPlanner()`（无审批步骤）。设置
+`ARV2_RESTATE_APPROVAL=1` 后改为 `ScriptedPlanner(with_approval=True)`，第 4 步
+`s.send_email` 会等待 `approve:s4` promise；审批演练命令：
+
+```bash
+ARV2_RESTATE_APPROVAL=1 scripts/restate_serve.py --host 127.0.0.1 --port 9080 \
+  --db /root/restate/audit.db
+scripts/restate_approval.sh run_approval_2 "Python 官方教程 入门" approved
+scripts/restate_approval.sh run_approval_3 "Python 官方教程 入门" rejected
+```
 
 崩溃恢复演练（`scripts/restate_crash.sh`）：后台发起调用 → `kill -9` endpoint →
 `setsid nohup` 拉起 endpoint → 等 Restate 重放 → CLI 校验。实测
@@ -220,12 +227,17 @@ scripts/restate_wsl.sh approve run_demo s4 approved --by alice
 - `kill -9` endpoint 后由 Restate 重放恢复：`run_crash_1796918788` →
   `completed`、17 条事件、无失败事件、链完整；工具返回的
   `deduped` 与 outbox 文件也一致（同为 `mail_0451…`）；
+- **审批通过**：`run_approval_2` 先停在 `waiting_approval`（14 条事件，pending
+  s4），调 `/AgentRun/<id>/approve` 后 run handler 被 promise 唤醒，最终
+  `completed`、19 条事件、链完整，`approvals.s4.decision=approved、resolved_by=alice`；
+- **审批拒绝**：`run_approval_3` 拒绝后 `status=cancelled`、16 条事件、s4 未执行
+  `send_email`，审批记录为 `rejected`；
 - 审计账本与 Restate journal 并行写入后的事件序列与本地内核相同。
 
 仍未验证 / 已知偏差：
 
-- **审批（s4）的 Restate 路径**：endpoint 的 `build_deps` 用 `ScriptedPlanner()`，
-  没有 `requires_approval` 步骤；审批通过/拒绝只在假 Context 单测里覆盖。
+- **Restate 30 分钟长跑**：真实服务端只跑过短任务，长任务 30 分钟证据来自本地
+  内核；Restate 版需要把 `long_task.py` 的慢工具装配进 endpoint 再跑。
 - **kill 时机的精确性**：演练是在调用开始约 3 秒后杀进程，命中的多半是
   `web_search`/`fetch_page` 阶段；“外部副作用已发生、但 journal 尚未记录”的
   窄窗口仍由本地子进程测试（`test_real_process_crash_does_not_duplicate_email`）

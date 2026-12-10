@@ -3,9 +3,9 @@
 企业级 Agent Runtime —— 基于 Restate 持久化执行底座重建。
 
 **状态：MVP 已实现（本地 durable 内核）。** 六条需求各有代码、测试与可复核的演练脚本；
-Restate 1.8.1 服务端已在 WSL 完成**真实 5 步运行 + kill -9 恢复**验证（未验证审批与长跑，
-见「已知限制」）。全量 `pytest` 与 `ruff` 均通过。决策与边界：见 [docs/07-decisions.md](docs/07-decisions.md)；
-逐条验收证据：见 [docs/11-acceptance.md](docs/11-acceptance.md)。
+Restate 1.8.1 服务端已在 WSL 完成**真实 5 步运行、kill -9 恢复、审批通过/拒绝**验证
+（30 分钟 Restate 长跑仍未跑，见「已知限制」）。全量 `pytest` 与 `ruff` 均通过。
+决策与边界：见 [docs/07-decisions.md](docs/07-decisions.md)；逐条验收证据：见 [docs/11-acceptance.md](docs/11-acceptance.md)。
 
 > 目标：让 Agent 跑 30 分钟以上不丢上下文、不重复副作用、不越权，
 > 并且能横向对比不同模型与 Harness 的效果。
@@ -111,6 +111,8 @@ curl -sS -X POST http://127.0.0.1:9070/deployments -H 'content-type: application
   -d '{"uri":"http://127.0.0.1:9080","use_http_11":true}'
 scripts/restate_wsl.sh run run_demo "调研 Restate"
 scripts/restate_crash.sh     # kill -9 endpoint 后由 Restate 重放
+ARV2_RESTATE_APPROVAL=1 scripts/restate_serve.py ...   # 审批模式
+scripts/restate_approval.sh run_approval_2 "Python 官方教程 入门" approved
 ```
 
 ## 文档索引
@@ -133,10 +135,10 @@ scripts/restate_crash.sh     # kill -9 endpoint 后由 Restate 重放
 
 ## 已知限制（不是"待办清单"，是当前事实）
 
-- **Restate 服务端已做端到端与 kill -9，但未验证审批路径与 30 分钟长跑**：真实 5 步与
-  崩溃恢复已通过（`run_restate_5` / `run_crash_1796918788`），记录见
-  [docs/reports/restate-e2e.log.md](docs/reports/restate-e2e.log.md)。endpoint 默认用无审批的
-  `ScriptedPlanner`；Restate 下的审批（approve handler）长跑未做。
+- **Restate 服务端已做端到端、kill -9、审批通过/拒绝，但 30 分钟长跑未验证**：真实 5 步、
+  崩溃恢复与 `approve` shared handler 均已通过（`run_restate_5`、`run_crash_1796918788`、
+  `run_approval_2/3`），记录见 [docs/reports/restate-e2e.log.md](docs/reports/restate-e2e.log.md)。
+  Restate 版 30 分钟长任务需要把慢工具装配进 endpoint，尚未跑。
 - **没有接真实模型**：`LLMPlanner` 只接受注入的 `llm` 回调；CLI 默认用脚本规划器。
   评测对比里两个 adapter 是同一实现的两种 harness 变体，**不是两个模型**。
 - **30 分钟证据是本地 durable 内核跑的**：证明的是"同一状态机 + 崩溃重放 + 副作用去重"，

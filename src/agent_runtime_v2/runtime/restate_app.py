@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import inspect
 import json
+import os
 from collections.abc import Callable, Mapping
 from datetime import timedelta
 from typing import Any
@@ -142,12 +143,17 @@ def build_deps(
     *,
     planner: Any = None,
     registry: Any = None,
+    approval: bool = False,
 ) -> RuntimeDeps:
     """装配默认依赖：SQLite ledger + 内建工具 + 脚本规划器。
 
     ``db_path`` 可以是 ``sqlite:///`` URL，也可以是普通文件路径；为空时使用
     ``config.database_url``。不注册 SMTP、不发起网络请求；``send_email`` 在没有
     SMTP 配置时只会写本地 outbox（与本地内核一致）。
+
+    ``approval=True`` 时使用 ``ScriptedPlanner(with_approval=True)``，第 4 步
+    ``send_email`` 会等待审批 promise；``scripts/restate_serve.py`` 通过环境变量
+    ``ARV2_RESTATE_APPROVAL=1`` 打开它，用于验证 ``AgentRun.approve`` 的真实路径。
     """
 
     cfg = config or Config.from_env()
@@ -160,10 +166,12 @@ def build_deps(
     # Gateway 默认 allowed 为空；单机/自托管场景放开全部已注册的内建工具。
     gateway.allowed = frozenset(gateway.tools)
 
+    if planner is None:
+        planner = ScriptedPlanner(with_approval=approval)
     return RuntimeDeps(
         ledger=ledger,
         gateway=gateway,
-        planner=planner if planner is not None else ScriptedPlanner(),
+        planner=planner,
         approval_timeout_s=float(cfg.approval_timeout_s),
         registry=registry,
         config=cfg,
@@ -449,7 +457,12 @@ if restate is not None:
             """惰性装配依赖，避免仅导入模块就创建数据库连接。"""
 
             if self._deps is None:
-                self._deps = build_deps(self._config)
+                approval = os.environ.get("ARV2_RESTATE_APPROVAL", "").strip().lower() in {
+                    "1",
+                    "true",
+                    "yes",
+                }
+                self._deps = build_deps(self._config, approval=approval)
             return self._deps
 
         async def run(  # type: ignore[override]
