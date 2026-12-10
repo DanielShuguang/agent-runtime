@@ -29,7 +29,7 @@ v2 换的是**执行底座**：持久化、重放、挂起恢复交给 Restate�
 | # | 需求 | v2 实现位置 | 验收方式 |
 |---|---|---|---|
 | 1 | 运行 30 分钟以上 | `runtime/workflows.py` + `runtime/steps.py` + `audit/durable.py` | `scripts/long_task.py --minutes 30`：单任务分步执行、心跳可见、结束校验哈希链 |
-| 2 | MCP / Skills | `tools/mcp.py` + `tools/gateway.py` + `runtime/skills.py` | MCP 假 server 走真实 stdio/HTTP；技能包按关键词召回并注入规划提示词 |
+| 2 | MCP / Skills | `tools/mcp.py` + `tools/gateway.py` + `runtime/skills.py` | 官方 `server-everything` 走真实 stdio（16 工具，`scripts/mcp_smoke.py`）；技能包按关键词召回并注入规划提示词 |
 | 3 | 长期记忆 | `memory/store.py` + `runtime/local.py` | 事实与会话摘要按 org/user 隔离；完成后把情节写回，规划前召回 |
 | 4 | 中断恢复 | `audit/durable.py` + `audit/ledger.py` + 子进程崩溃测试 | 崩溃后重放不重跑已完成步骤；副作用表保证邮件只发一次 |
 | 5 | 用户权限隔离 | `tools/permissions.py` + `tools/gateway.py` | 令牌只存摘要；viewer 审批/发信被拒；跨组织不可见 |
@@ -144,9 +144,13 @@ scripts/restate_approval.sh run_approval_2 "Python 官方教程 入门" approved
   [docs/reports/restate-long-crash.log](docs/reports/restate-long-crash.log)。
 - **没有接真实模型**：`LLMPlanner` 只接受注入的 `llm` 回调；CLI 默认用脚本规划器。
   评测对比里两个 adapter 是同一实现的两种 harness 变体，**不是两个模型**。
-- **30 分钟证据是本地 durable 内核跑的**：证明的是"同一状态机 + 崩溃重放 + 副作用去重"，
-  30 分钟 Restate 版仍未跑；审批与长跑见 [docs/11-acceptance.md](docs/11-acceptance.md) 的未验证清单。
+- **30 分钟证据分两套**：本地 durable 内核（`scripts/long_task.py`，1800 秒）
+  与真实 Restate（`run_long_30min2`，1815 秒；`run_long_crash` 中途 kill -9 后
+  1934 秒完成）。两者都证明“同一状态机 + 崩溃重放 + 副作用去重”，前者不依赖
+  Restate 服务端。
 - **单实例边界**：SQLite WAL、进程内并发 v1；多 worker / 多实例不在本期范围（见 docs/07）。
 - **Windows 控制台编码**：读中文输出时加 `-X utf8`，否则按 GBK 解码会花屏（文件本身是 UTF-8）。
-- **MCP 客户端是"够用"实现**：stdio 与 HTTP 两种传输、假 server 测过；未接生产级 MCP server，
-  不支持 tools/list 分页与 server→client 请求。
+- **MCP 已用官方参考 server 冒烟**：`npx @modelcontextprotocol/server-everything`
+  发现 16 个工具并成功调用 `echo`（`scripts/mcp_smoke.py`，记录
+  [docs/reports/mcp-smoke.log.md](docs/reports/mcp-smoke.log.md)）；企业内网
+  MCP server 的鉴权、SSE/HTTP 传输与分页仍未在真实服务上验证。

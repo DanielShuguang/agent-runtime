@@ -8,7 +8,7 @@
 | # | 需求 | 结论 | 关键证据 |
 |---|---|---|---|
 | 1 | 连续运行 30 分钟以上 | 本地内核通过 30 分钟单任务演练 | `scripts/long_task.py`、`audit/durable.py`、`tests/test_runtime.py` |
-| 2 | MCP / Skills | 通过（假 server + 真实 stdio/HTTP 进程） | `tools/mcp.py`、`runtime/skills.py`、`tests/test_mcp.py`、`tests/test_skills.py` |
+| 2 | MCP / Skills | 通过（官方 server-everything 真实 stdio + 假 HTTP server） | `tools/mcp.py`、`runtime/skills.py`、`scripts/mcp_smoke.py`、`tests/test_mcp.py`、`tests/test_skills.py` |
 | 3 | 长期记忆 | 通过（事实 + 情节，按 org/user 隔离） | `memory/store.py`、`runtime/local.py`、`tests/test_memory.py` |
 | 4 | 中断恢复 | 通过（子进程真崩溃，副作用只一次） | `audit/durable.py`、`tests/test_runtime.py::test_real_process_crash_does_not_duplicate_email` |
 | 5 | 用户权限隔离 | 通过（角色 + 组织 + 令牌摘要） | `tools/permissions.py`、`tools/gateway.py`、`tests/test_tools.py` |
@@ -79,11 +79,15 @@
 
 - MCP 14 项：真实启动 `tests/mcp_stub_server.py` 子进程，验证 initialize / tools/list / tools/call、
   超时、进程死亡、SSE 解析、重名与非法名拒绝；
+- 官方参考 server 冒烟：`npx -y @modelcontextprotocol/server-everything` 走真实 stdio，
+  发现 16 个工具并调用 `echo` 成功（`scripts/mcp_smoke.py`，记录
+  [mcp-smoke.log.md](reports/mcp-smoke.log.md)）；
 - Skills 26 项：front matter 边界、目录名一致性、关键词召回、提示词注入、fail-fast；
 - 集成：`tests/test_runtime.py::test_skills_reach_planner_as_reference`。
 
-**不成立的条件**：MCP 客户端是"够用"实现，未接生产级 MCP server；不支持 tools/list 分页、
-server→client 请求、OAuth；技能匹配是子串计数，不是语义检索。
+**不成立的条件**：只冒烟了官方参考 server（stdio、无鉴权）；企业内网 MCP server 的鉴权、
+SSE/HTTP 传输与 tools/list 分页、server→client 请求、OAuth 未在真实服务上验证；
+技能匹配是子串计数，不是语义检索。
 
 ## 需求 3：长期记忆
 
@@ -178,4 +182,4 @@ sha256、`allowed_tools` 按角色 ∩ 可用工具、`can_approve` 要求 ≥op
 | 长任务中途崩溃 | 已验证：run_long_crash 在 s3 中 kill -9，1934 秒完成 | 见 [restate-long-crash.log](reports/restate-long-crash.log) |
 | 真实 LLM 规划 | 未验证 | 给 `LLMPlanner(llm=...)` 注入模型回调 |
 | 多 worker / 多实例 | 不在范围 | 见 docs/07 边界信封 |
-| MCP 生产 server | 未验证 | 接一个真实 server，替换测试假 server |
+| MCP 生产 server / 鉴权 | 官方参考 server 已冒烟；生产鉴权未验证 | 接企业内网 server，验证鉴权与分页 |
