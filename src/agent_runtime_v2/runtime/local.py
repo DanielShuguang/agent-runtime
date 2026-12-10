@@ -19,7 +19,8 @@ from ..audit.ledger import Ledger, SqliteLedger
 from ..audit.side_effects import SideEffectStore
 from ..config import Config
 from ..domain.events import EventType
-from ..domain.state import STATUS_WAITING_APPROVAL, RunState
+from ..domain.state import STATUS_COMPLETED, STATUS_WAITING_APPROVAL, RunState
+from ..memory.store import MemoryStore
 from ..tools.builtin import BUILTIN_TOOLS
 from ..tools.gateway import Gateway
 from ..tools.permissions import User, UserRegistry
@@ -52,6 +53,8 @@ class LocalRuntime:
         options: RuntimeOptions | None = None,
         side_effects: SideEffectStore | None = None,
         gateway_factory: Any = None,
+        memory: MemoryStore | None = None,
+        skills: Any = None,
     ) -> None:
         self.db = db
         self.ledger = ledger or SqliteLedger(db)
@@ -59,6 +62,8 @@ class LocalRuntime:
         self.registry = registry
         self.config = config or Config()
         self.options = options or RuntimeOptions()
+        self.memory = memory
+        self.skills = skills
         self.side_effects = side_effects or SideEffectStore(db)
         self.gateway = gateway or Gateway(
             BUILTIN_TOOLS,
@@ -132,10 +137,16 @@ class LocalRuntime:
             approval_timeout_s=self.options.approval_timeout_s,
             registry=self.registry,
             config=self.config,
+            memory_prompt=self._memory_prompt(state.org_id, state.user_id),
+            skills_prompt=self._skills_prompt(state.task),
         )
         request = RunRequest(run_id=run_id, task=state.task, user_id=state.user_id, org_id=state.org_id)
         try:
-            return await run_agent(ctx, request, deps)
+            summary = await run_agent(ctx, request, deps)
+            # 只有真正完成才沉淀情节记忆；重放时 journal 命中，不会写第二次。
+            if summary.get("status") == STATUS_COMPLETED:
+                await self._remember_episode(ctx, request, summary)
+            return summary
         except Suspended:
             # 挂起是正常控制流：run 停在 waiting_approval，等 approve() 写信号后 resume。
             return summarize(self.ledger.state(run_id))
@@ -154,6 +165,41 @@ class LocalRuntime:
     async def resume(self, run_id: str) -> dict[str, Any]:
         """恢复入口。与 execute 同义，单独命名是为了让调用点表达意图。"""
         return await self.execute(run_id)
+
+    def _memory_prompt(self, org_id: str, user_id: str) -> str:
+        """把该用户的长期记忆渲染成规划提示块；未配置记忆时返回空串。"""
+        if self.memory is None:
+            return ""
+        return self.memory.format_for_prompt(org_id, user_id, limit=5)
+
+    def _skills_prompt(self, task: str) -> str:
+        """按任务召回技能包并渲染成提示块；未配置技能库时返回空串。"""
+        if self.skills is None:
+            return ""
+        return self.skills.prompt_block(task)
+
+    async def _remember_episode(
+        self,
+        ctx: LocalDurableContext,
+        request: RunRequest,
+        summary: Mapping[str, Any],
+    ) -> None:
+        """在 durable 步骤里沉淀情节记忆，保证崩溃重放不会重复写入。"""
+        if self.memory is None:
+            return
+        steps_done = sum(1 for status in summary.get("steps", {}).values() if status == "done")
+        text = (
+            f"任务：{request.task[:200]}\n"
+            f"结果：{steps_done} 个步骤完成，{summary.get('tool_calls', 0)} 次工具调用。"
+        )
+        await ctx.run(
+            "memory:episode",
+            self.memory.remember_episode,
+            request.org_id,
+            request.user_id,
+            request.run_id,
+            text,
+        )
 
     async def run(
         self,

@@ -7,6 +7,9 @@
 from __future__ import annotations
 
 import asyncio
+import os
+import subprocess
+import sys
 from pathlib import Path
 from typing import Any
 
@@ -22,8 +25,10 @@ from agent_runtime_v2.domain.state import (
     STATUS_COMPLETED,
     STATUS_WAITING_APPROVAL,
 )
+from agent_runtime_v2.memory.store import Fact, SqliteMemoryStore
 from agent_runtime_v2.runtime.local import LocalRuntime, RuntimeOptions
 from agent_runtime_v2.runtime.planner import ScriptedPlanner
+from agent_runtime_v2.runtime.skills import Skill, SkillLibrary
 from agent_runtime_v2.tools.gateway import Gateway, ToolSpec
 from agent_runtime_v2.tools.permissions import Role, User, UserRegistry
 
@@ -79,6 +84,9 @@ def make_runtime(
     registry: UserRegistry | None = None,
     gateway: Gateway | None = None,
     approval_timeout_s: float = 3600,
+    planner: Any = None,
+    memory: bool = False,
+    skills: Any = None,
 ) -> LocalRuntime:
     db = Database(f"sqlite:///{tmp_path / 'runtime.db'}")
     ledger = SqliteLedger(db)
@@ -88,10 +96,12 @@ def make_runtime(
     return LocalRuntime(
         db,
         ledger=ledger,
-        planner=ScriptedPlanner(with_approval=approval),
+        planner=planner or ScriptedPlanner(with_approval=approval),
         gateway=gw,
         registry=registry,
         options=RuntimeOptions(approval_timeout_s=approval_timeout_s, tool_timeout_s=2.0),
+        memory=SqliteMemoryStore(db) if memory else None,
+        skills=skills,
     )
 
 
@@ -295,3 +305,117 @@ def test_execute_unknown_run_raises(tmp_path: Path) -> None:
     runtime = make_runtime(tmp_path, Calls())
     with pytest.raises(KeyError):
         asyncio.run(runtime.execute("run_missing"))
+
+
+class ContextRecordingPlanner:
+    """记录规划器实际看到的长期记忆提示块（用于验证 R6 的注入链路）。"""
+
+    def __init__(self) -> None:
+        self.contexts: list[str] = []
+        self._inner = ScriptedPlanner()
+
+    def plan(self, task: str, *, user_id: str = ""):
+        return self._inner.plan(task, user_id=user_id)
+
+    def plan_with_context(self, task: str, context: str, *, user_id: str = ""):
+        self.contexts.append(context)
+        return self._inner.plan(task, user_id=user_id)
+
+
+def test_memory_reaches_planner_and_episode_saved_once(tmp_path: Path) -> None:
+    planner = ContextRecordingPlanner()
+    runtime = make_runtime(tmp_path, Calls(), planner=planner, memory=True)
+    assert runtime.memory is not None
+    runtime.memory.remember("org1", "u1", Fact(key="偏好", value="回答用中文"))
+    runtime.memory.remember("org1", "other", Fact(key="别人的秘密", value="不应出现"))
+
+    summary = asyncio.run(runtime.run("查资料并总结", user_id="u1", org_id="org1"))
+    assert summary["status"] == STATUS_COMPLETED
+    assert len(planner.contexts) == 1
+    assert "回答用中文" in planner.contexts[0]
+    assert "别人的秘密" not in planner.contexts[0], "记忆必须按租户隔离"
+
+    episodes = runtime.memory.recall_episodes("org1", "u1")
+    assert len(episodes) == 1
+    assert "查资料并总结" in episodes[0]["summary"]
+
+    # 完成后重复 execute：journal 命中记忆步骤，情节不会被写第二次。
+    asyncio.run(runtime.execute(summary["run_id"]))
+    assert len(runtime.memory.recall_episodes("org1", "u1")) == 1
+
+
+def test_skills_reach_planner_as_reference(tmp_path: Path) -> None:
+    """技能包按任务关键词召回，以"参考资料"身份进入规划提示词。"""
+    skill = Skill(
+        name="web-research",
+        description="网页调研流程",
+        instructions="先搜索，再抓正文，最后用三句话总结。",
+        path=Path("SKILL.md"),
+        keywords=("查资料", "调研"),
+    )
+    planner = ContextRecordingPlanner()
+    runtime = make_runtime(
+        tmp_path, Calls(), planner=planner, skills=SkillLibrary({skill.name: skill})
+    )
+    summary = asyncio.run(runtime.run("查资料并总结", user_id="u1", org_id="org1"))
+    assert summary["status"] == STATUS_COMPLETED
+    assert planner.contexts, "规划器应收到技能提示块"
+    assert "web-research" in planner.contexts[0]
+    assert "参考指令" in planner.contexts[0]
+
+
+def test_memory_not_written_for_failed_run(tmp_path: Path) -> None:
+    runtime = make_runtime(tmp_path, Calls(), memory=True)
+    assert runtime.memory is not None
+
+    # 失败路径：工具抛错，run 不完成，不应沉淀情节。
+    async def broken(query: str):
+        raise RuntimeError("搜索坏了")
+
+    runtime.gateway.tools["web_search"] = ToolSpec(
+        "web_search", required=("query",), fn=broken
+    )
+    summary = asyncio.run(runtime.run("查资料", user_id="u1", org_id="org1"))
+    assert summary["status"] == "failed"
+    assert runtime.memory.recall_episodes("org1", "u1") == []
+
+
+def test_real_process_crash_does_not_duplicate_email(tmp_path: Path) -> None:
+    """真实子进程在发信后硬退出：重启恢复不得二次发信。"""
+    calls = Calls()
+    runtime = make_runtime(tmp_path, calls)
+    run_id = runtime.submit("查资料并总结", user_id="u1", org_id="org1")
+    runtime.close()  # 先释放 SQLite，子进程才能独占写
+
+    root = Path(__file__).resolve().parents[1]
+    env = {**os.environ, "PYTHONPATH": str(root / "src")}
+    child = subprocess.run(
+        [
+            sys.executable,
+            str(Path(__file__).with_name("crash_child.py")),
+            f"sqlite:///{tmp_path / 'runtime.db'}",
+            run_id,
+            str(tmp_path),
+        ],
+        check=False,
+        capture_output=True,
+        text=True,
+        timeout=90,
+        env=env,
+    )
+    assert child.returncode == 17, child.stderr
+    calls_file = tmp_path / "crash_calls.txt"
+    assert calls_file.read_text(encoding="utf-8").split().count("send_email") == 1
+
+    recovered_calls = Calls()
+    recovered = make_runtime(tmp_path, recovered_calls)
+    summary = asyncio.run(recovered.resume(run_id))
+    assert summary["status"] == STATUS_COMPLETED
+    # 幂等表命中：恢复进程里 send_email 的真实实现一次都没被调用。
+    assert "send_email" not in recovered_calls.counts
+    recovered.verify(run_id)
+    results = [e for e in recovered.events(run_id) if e.type == EventType.TOOL_RESULT]
+    s4 = next(e for e in results if e.payload.get("step_id") == "s4")
+    assert s4.payload["result"]["deduped"] is True
+
+

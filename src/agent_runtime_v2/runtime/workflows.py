@@ -41,6 +41,10 @@ class RuntimeDeps:
     approval_timeout_s: float = 24 * 60 * 60
     registry: Any = None
     config: Any = None
+    #: 长期记忆渲染出的提示块；只作规划参考，不进入审计事件（可能含隐私）。
+    memory_prompt: str = ""
+    #: 命中的技能包提示块；与长期记忆一起作为"参考资料"交给规划器。
+    skills_prompt: str = ""
 
 
 @dataclass(slots=True)
@@ -85,7 +89,14 @@ async def _plan(ctx: Any, task: str, deps: RuntimeDeps) -> dict[str, Any]:
     """durable 地生成计划。``planner.plan`` 允许同步（脚本）或异步（LLM）。"""
 
     async def generate() -> dict[str, Any]:
-        produced = deps.planner.plan(task)
+        # LLM 规划器支持带参考资料的入口；脚本规划器没有这个方法，忽略记忆与技能即可。
+        context = "\n\n".join(
+            part for part in (deps.memory_prompt, deps.skills_prompt) if part
+        )
+        if context and hasattr(deps.planner, "plan_with_context"):
+            produced = deps.planner.plan_with_context(task, context)
+        else:
+            produced = deps.planner.plan(task)
         if hasattr(produced, "__await__"):
             produced = await produced
         return _plan_as_dict(produced)
