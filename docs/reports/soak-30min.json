@@ -1,0 +1,16 @@
+{
+  "duration_s": 1800.08,
+  "concurrency": 4,
+  "runs": 42072,
+  "ok": 42072,
+  "failed": 0,
+  "success_rate": 1.0,
+  "runs_per_second": 23.37,
+  "events_total": 294504,
+  "events_per_second": 163.6,
+  "latency_p50_ms": 144.84,
+  "latency_p95_ms": 288.06,
+  "latency_max_ms": 7526.75,
+  "latency_stdev_ms": 144.53,
+  "failures": []
+}

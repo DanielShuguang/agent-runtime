@@ -1,8 +1,8 @@
-# 开发脚本：建 venv、装依赖、跑测试
+# 开发脚本：建 venv、装依赖、跑测试与静态检查
 #
 # 用法（在项目根目录）：
 #   pwsh scripts/dev.ps1
-#   pwsh scripts/dev.ps1 -NoInstall     # 只跑测试
+#   pwsh scripts/dev.ps1 -NoInstall     # 只跑检查
 
 param(
     [switch]$NoInstall
@@ -24,12 +24,19 @@ if (-not (Test-Path $python)) {
 }
 
 if (-not $NoInstall) {
-    Write-Host "== 安装依赖（pytest / mypy；无运行时依赖）==" -ForegroundColor Cyan
+    Write-Host "== 安装项目与开发依赖（pytest / ruff）==" -ForegroundColor Cyan
     & $python -m pip install --upgrade pip --quiet
-    & $python -m pip install pytest mypy --quiet
-    # Restate SDK 在 M3 才需要，这里不装，保证骨架在无网/无服务时也能测
+    & $python -m pip install -e ".[dev]" --quiet
+    # Restate SDK 是可选的：本地 durable 内核与全部默认测试都不需要它。
+    # 要连真实 Restate 时再执行：
+    #   $python -m pip install -e ".[restate]"
 }
 
-Write-Host "== 跑测试 ==" -ForegroundColor Cyan
-& $python -m pytest -q
+Write-Host "== 静态检查 ==" -ForegroundColor Cyan
+& $python -m ruff check src tests scripts
+if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+Write-Host "== 全量测试 ==" -ForegroundColor Cyan
+# pyproject 的 addopts 里已有 -q，这里覆盖掉才能看到通过数汇总
+& $python -m pytest -o addopts="" -q
 exit $LASTEXITCODE

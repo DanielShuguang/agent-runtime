@@ -2,9 +2,9 @@
 
 企业级 Agent Runtime —— 基于 Restate 持久化执行底座重建。
 
-**状态：骨架（Skeleton，已验证可跑）。** 决策、接口、文档已就位；业务实现待填。
-骨架自检：14 个契约测试通过、`ruff` 无告警、三个 CLI 子命令可跑。
-从哪里继续：见 [HANDOFF.md](HANDOFF.md)。为什么重建：见 [docs/07-decisions.md](docs/07-decisions.md)。
+**状态：MVP 已实现（本地 durable 内核）。** 六条需求各有代码、测试与可复核的演练脚本；
+Restate 适配层已写好但**未连真实服务端验证**（本机无 Windows 二进制、无 Docker，见「已知限制」）。
+全量 `pytest` 与 `ruff` 均通过。决策与边界：见 [docs/07-decisions.md](docs/07-decisions.md)；逐条验收证据：见 [docs/11-acceptance.md](docs/11-acceptance.md)。
 
 > 目标：让 Agent 跑 30 分钟以上不丢上下文、不重复副作用、不越权，
 > 并且能横向对比不同模型与 Harness 的效果。
@@ -27,12 +27,12 @@ v2 换的是**执行底座**：持久化、重放、挂起恢复交给 Restate�
 
 | # | 需求 | v2 实现位置 | 验收方式 |
 |---|---|---|---|
-| 1 | 运行 30 分钟以上 | `runtime/workflows.py` + `runtime/steps.py` | 一个 ≥30 min 任务跑完；中途 `kill -9` 不丢上下文 |
-| 2 | MCP / Skills | `tools/mcp.py` + `tools/gateway.py` | 接真实 MCP server，工具清单动态加载，调用只经网关 |
-| 3 | 长期记忆 | `memory/store.py` | 先事实表 + 会话摘要，按 `user_id` 分区；每条可溯源到事件 |
-| 4 | 中断恢复 | Restate journal + `audit/ledger.py` | 重放不重执行；审计事件只追加一次 |
-| 5 | 用户权限隔离 | `config.py` + `tools/gateway.py` + 按用户凭据 | 越权工具调用被网关拒绝并留痕 |
-| 6 | Benchmark 量化 | `eval/runner.py` + `eval/scorers.py` | 同一任务集，≥2 模型 × ≥2 harness 出对比表 |
+| 1 | 运行 30 分钟以上 | `runtime/workflows.py` + `runtime/steps.py` + `audit/durable.py` | `scripts/long_task.py --minutes 30`：单任务分步执行、心跳可见、结束校验哈希链 |
+| 2 | MCP / Skills | `tools/mcp.py` + `tools/gateway.py` + `runtime/skills.py` | MCP 假 server 走真实 stdio/HTTP；技能包按关键词召回并注入规划提示词 |
+| 3 | 长期记忆 | `memory/store.py` + `runtime/local.py` | 事实与会话摘要按 org/user 隔离；完成后把情节写回，规划前召回 |
+| 4 | 中断恢复 | `audit/durable.py` + `audit/ledger.py` + 子进程崩溃测试 | 崩溃后重放不重跑已完成步骤；副作用表保证邮件只发一次 |
+| 5 | 用户权限隔离 | `tools/permissions.py` + `tools/gateway.py` | 令牌只存摘要；viewer 审批/发信被拒；跨组织不可见 |
+| 6 | Benchmark 量化 | `eval/runner.py` + `eval/scorers.py` + `scripts/bench_matrix.py` | 同一任务集、同一口径、固定 seed，输出可复现对比表 |
 
 ## 目录
 
@@ -44,31 +44,52 @@ agent-runtime-v2/
 │   ├── config.py             信封参数（用户数/工具数/任务上限）
 │   ├── domain/               事件模型与状态投影（纯函数，无 IO）
 │   ├── audit/                审计账本：write-through，哈希链，可重建
-│   ├── runtime/              Restate workflow / step / 审批闸门 / planner
-│   ├── tools/                统一 invoke 网关、内置工具、MCP 适配
+│   ├── runtime/              本地 durable 内核、Restate 适配、审批、规划器、技能包
+│   ├── tools/                统一 invoke 网关、内置工具、MCP 适配、角色与令牌
 │   ├── memory/               长期记忆（事实表 + 摘要，按用户分区）
-│   └── eval/                 评测 runner 与打分器
-├── scripts/                  起服务、跑 demo、崩溃演练
-└── tests/                    契约测试（骨架阶段即可运行）
+│   └── eval/                 评测 runner、打分器、任务集、本地适配器
+├── scripts/                  开发、崩溃演练、长跑、并发 soak、评测矩阵
+└── tests/                    契约、集成、崩溃、并发与 CLI 测试
 ```
 
-## 快速开始（骨架态）
+## 快速开始
 
 ```powershell
 cd E:\workspace\full-stack\agent-runtime-v2
-pwsh scripts/dev.ps1                      # 建 venv + 装 pytest + 跑契约测试
+pwsh scripts/dev.ps1                      # 建 venv + 装 dev 依赖 + 跑全量测试
 # 或手动
 py -m venv .venv
 .\.venv\Scripts\python.exe -m pip install -e ".[dev]"
-.\.venv\Scripts\python.exe -m pytest -q
+.\.venv\Scripts\python.exe -m pytest -q -o addopts=""
 ```
 
-三个可用的命令（不连 Restate、不连模型）：
+不依赖 Restate / 模型 / 网络的核心命令：
 
 ```powershell
-.\.venv\Scripts\python.exe -X utf8 -m agent_runtime_v2.cli doctor       # 环境 + 信封 + 工具清单
-.\.venv\Scripts\python.exe -X utf8 -m agent_runtime_v2.cli plan --keys  # 5 步计划 + 幂等键预览
-.\.venv\Scripts\python.exe -X utf8 -m agent_runtime_v2.cli ledger-demo  # 事件折叠 + 哈希链校验
+# 环境、信封、工具清单
+.\.venv\Scripts\python.exe -X utf8 -m agent_runtime_v2.cli doctor
+# 用户（令牌只显示一次，文件里只有 sha256）
+.\.venv\Scripts\python.exe -X utf8 -m agent_runtime_v2.cli useradd --name 张三 --role operator
+# 跑一个五步任务（脚本规划器；send_email 写本地 outbox，不联网）
+.\.venv\Scripts\python.exe -X utf8 -m agent_runtime_v2.cli run "查资料并总结" --token <token>
+# 需要审批的版本：run --approval，再 approve
+.\.venv\Scripts\python.exe -X utf8 -m agent_runtime_v2.cli approve <run_id> s4 --approve --token <token>
+# 看事件与校验哈希链
+.\.venv\Scripts\python.exe -X utf8 -m agent_runtime_v2.cli inspect <run_id> --events
+.\.venv\Scripts\python.exe -X utf8 -m agent_runtime_v2.cli verify <run_id>
+# 离线评测（30 条任务，输出 Markdown）
+.\.venv\Scripts\python.exe -X utf8 -m agent_runtime_v2.cli bench --out .data\bench.md
+```
+
+稳定性与对比演练：
+
+```powershell
+# 30 分钟单任务：6 步，每步 5 分钟，每分钟打印事件数
+.\.venv\Scripts\python.exe -X utf8 scripts\long_task.py --minutes 30 --steps 6
+# 30 分钟并发 soak（4 并发，报告写 JSON）
+.\.venv\Scripts\python.exe -X utf8 scripts\soak.py --duration 1800 --concurrency 4
+# 两个 harness 变体的对比矩阵
+.\.venv\Scripts\python.exe -X utf8 scripts\bench_matrix.py --out docs\benchmark-report.md
 ```
 
 `Windows` 下注意 `-X utf8`，否则控制台按 GBK 解码中文会花屏。装好后也可直接用入口 `arv2 doctor`。
@@ -88,9 +109,21 @@ Restate 服务端在本机需要走 WSL（无 Windows 二进制），见 [docs/0
 | [docs/06-env-windows.md](docs/06-env-windows.md) | 本机限制与绕行方案 |
 | [docs/07-decisions.md](docs/07-decisions.md) | 决策清单（含 v1 已验证的 ADR-001~004） |
 | [docs/08-migration-from-v1.md](docs/08-migration-from-v1.md) | 哪些代码搬、哪些改、哪些退役 |
+| [docs/09-dev-plan.md](docs/09-dev-plan.md) | 十轮开发计划、契约与进度记录 |
+| [docs/10-restate-adapter.md](docs/10-restate-adapter.md) | Restate 适配层映射、已测边界与未验证项 |
+| [docs/11-acceptance.md](docs/11-acceptance.md) | 六条需求逐条验收证据与复现命令 |
+| [docs/benchmark-report.md](docs/benchmark-report.md) | 离线 harness 对比报告（脚本生成，含口径与限制） |
 
-## 已知阻塞
+## 已知限制（不是"待办清单"，是当前事实）
 
-- Restate 官方发布只含 `darwin` 与 `linux-musl`，**没有 Windows 二进制**；本机有 WSL2 Ubuntu，服务端跑在 WSL。
-- 本机未安装 Docker（可作为备选路径）。
-- Python SDK 在 3.14 上的可用性尚未在本机验证（骨架阶段未引入依赖）。
+- **Restate 服务端未实测**：适配层与状态机有 17 个假 Context 单测，但没有连过真实 Restate；
+  顶层 `create_test_harness` 在本机 SDK 里是抛 `ImportError` 的占位，且 harness 需要 Docker。
+  接入真实服务端的步骤见 [docs/10-restate-adapter.md](docs/10-restate-adapter.md) §7。
+- **没有接真实模型**：`LLMPlanner` 只接受注入的 `llm` 回调；CLI 默认用脚本规划器。
+  评测对比里两个 adapter 是同一实现的两种 harness 变体，**不是两个模型**。
+- **30 分钟证据是本地 durable 内核跑的**：证明的是"同一状态机 + 崩溃重放 + 副作用去重"，
+  不证明 Restate 服务端行为。生产前必须补真实服务端的 30 分钟 + kill -9 演练。
+- **单实例边界**：SQLite WAL、进程内并发 v1；多 worker / 多实例不在本期范围（见 docs/07）。
+- **Windows 控制台编码**：读中文输出时加 `-X utf8`，否则按 GBK 解码会花屏（文件本身是 UTF-8）。
+- **MCP 客户端是"够用"实现**：stdio 与 HTTP 两种传输、假 server 测过；未接生产级 MCP server，
+  不支持 tools/list 分页与 server→client 请求。

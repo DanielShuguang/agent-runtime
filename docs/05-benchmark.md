@@ -1,7 +1,8 @@
 # 05 · Benchmark：怎么量化"不同模型 × 不同 Harness"
 
 > 第 6 条需求是全题最容易做假的一条。这个文件定义什么算数、什么不算数。
-> 状态：**口径已定，任务集未建**（M7 的产出物）。
+> 状态：**口径已定，30 条离线任务集已建，对比矩阵可跑**（2026-12-10）。
+> 实测数字与限制见文末「本地实测」；真实模型对比仍需自行注入 `llm` 回调。
 
 ## 反例先说
 
@@ -63,17 +64,17 @@
 
 ## Harness 适配接口（这是第 6 条需求的落地契约）
 
-任何 harness 只要能实现这三个方法，就能进同一张对比表：
+任何 harness 只要能实现这个协议，就能进同一张对比表：
 
 ```python
 class HarnessAdapter(Protocol):
-    async def submit(self, task: Task) -> str: ...          # 返回 run_id
-    async def await_result(self, run_id: str, timeout: float) -> RunResult: ...
-    def read_events(self, run_id: str) -> list[AuditEvent]: ...  # 归一化后的事件
+    name: str
+    async def run(self, task: Task) -> RunResult: ...   # 跑一条任务，返回 8 项指标
+    async def cancel(self, run_id: str) -> None: ...    # 尽力取消；本地实现可为 no-op
 ```
 
-`AuditEvent` 是本项目的格式——**外部 harness 的 trace 要翻译成它**，翻译规则写在 `eval/runner.py` 的
-adapter 里，且必须能在报告里说清"翻译丢掉了什么"。这是唯一诚实的做法。
+`RunResult` 里除 8 项指标外还有 `recovery_success: bool | None`——**没有崩溃恢复样本时为 None，
+报告显示 "—"，不得写成 0%**。外部 harness 的 trace 要翻译成本项目的审计事件。
 
 ## 可复现性要求
 
@@ -81,9 +82,35 @@ adapter 里，且必须能在报告里说清"翻译丢掉了什么"。这是唯�
 - 每次评测必须落盘：任务集版本、模型版本、harness commit、事件全量。
 - 报告里禁止出现"大约""显著提升"这类词，只给数字与样本量。
 
-## 交付物
+## 交付物（当前版本）
 
-1. `eval/tasks/*.jsonl`（任务集，含 rubric）
-2. `eval/reports/YYYY-MM-DD-model-x-harness.json`（原始指标）
-3. `docs/reports/benchmark-YYYY-MM-DD.md`（对比表 + 失败案例分析）
-4. 一段能复现的脚本：`scripts/benchmark.ps1`（M7 时补）
+1. `src/agent_runtime_v2/eval/datasets.py`：30 条离线任务（8 短 / 8 长 / 5 审批 / 5 易崩 / 4 对抗）
+2. `src/agent_runtime_v2/eval/local_adapter.py`：本地 harness 适配器（离线假工具 + 临时审计库）
+3. `scripts/bench_matrix.py`：一条命令跑对比矩阵，输出 Markdown
+4. `docs/benchmark-report.md`：脚本生成的报告（含环境、口径、限制，不手改数字）
+
+## 本地实测（2026-12-10，离线）
+
+### 对比矩阵
+
+`scripts/bench_matrix.py --out docs/benchmark-report.md` 对 30 条任务、固定 seed=7、并发 4，两个本地变体各跑一遍：
+
+| 变体 | 成功率 | 步数 | 工具调用 | 耗时 s | 成本 USD | 恢复成功率 | 重复副作用 | 审计完整率 |
+|---|---|---|---|---|---|---|---|---|
+| local-scripted | 100% | 5 | 4 | 0.24 | 0 | — | 0 | 100% |
+| local-approval | 100% | 5 | 4 | 0.29 | 0 | — | 0 | 100% |
+
+两个变体是**同一实现的两种 harness**（后者对 s4 走审批并自动批准，审批跳数 1），不是两个模型；成本为 0；恢复成功率没有崩溃恢复样本，显示为 —。原始报告见 docs/benchmark-report.md。
+
+### 稳定性
+
+- 短跑 soak（8 秒、4 并发）：564 个 run、0 失败、70.2 run/s、491.4 事件/s、p50 55.8 ms、p95 64.76 ms。
+- 30 分钟并发 soak（4 并发）：**42,072 个 run，0 失败，100% 成功**；23.37 run/s、163.6 事件/s；
+  p50 144.84 ms、p95 288.06 ms、最大 7,526.75 ms（单次抖动，来自 SQLite checkpoint/系统调度，不是失败）。
+  原始数据：[docs/reports/soak-30min.json](reports/soak-30min.json)。
+- 30 分钟单任务（6 步 × 5 分钟）：**completed，6/6 步，22 条审计事件，哈希链校验通过**，总耗时 1800.3 s。
+  日志：[docs/reports/long-30min.log](reports/long-30min.log)。
+
+这两项证明的是**本地 durable 内核**在长时运行/高并发下的一致性；Restate 服务端行为未测，
+见 `docs/10-restate-adapter.md` §7。
+
