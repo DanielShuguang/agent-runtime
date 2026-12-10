@@ -1,0 +1,31 @@
+[project]
+name = "agent-runtime-v2"
+version = "0.1.0"
+description = "企业级 Agent Runtime：长任务、可恢复、可审计、可评测"
+requires-python = ">=3.11"
+dependencies = []
+
+[project.optional-dependencies]
+# 底座依赖故意做成可选：骨架阶段不装任何东西也能跑契约测试。
+# S1 验证通过后改为必选。
+restate = ["restate-sdk>=1.0"]
+dev = ["pytest>=8.0", "ruff>=0.6"]
+
+[project.scripts]
+arv2 = "agent_runtime_v2.cli:main"
+
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-q"
+pythonpath = ["src"]
+
+[tool.ruff]
+line-length = 100
+target-version = "py311"
