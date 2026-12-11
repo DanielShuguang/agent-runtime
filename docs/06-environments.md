@@ -62,8 +62,8 @@ macOS 自带 Python 可能低于 3.11，建议 `brew install python@3.12`。Appl
 
 Restate 服务端没有 Windows 原生二进制，Windows 用户有三种选择：
 
-- WSL 内跑 `restate-server`；
-- WSL 内用 Podman 跑 Restate 容器（已验证，见下方 D 节）；
+- Windows 上用 Podman machine 跑 Restate 容器（已验证，见下方 D 节，推荐）；
+- WSL 内跑 `restate-server` 原生二进制；
 - 或 Docker Desktop + `deploy/restate/docker-compose.yml`。
 
 ## 四、Restate 的三种启动方式
@@ -84,34 +84,42 @@ docker compose -f deploy/restate/docker-compose.yml up -d
 
 镜像与端口见 compose 文件；本机未安装 Docker，未做实测，按官方镜像标签使用。
 
-**D. Podman（Windows + WSL，已验证）**
+**D. Podman（Windows，已验证）**
 
-Windows 上没有 Restate 原生二进制时，可以在 WSL 内用 Podman 跑容器。官方镜像
-在 Windows Podman machine 初始化时可能因镜像层下载停滞，推荐用本地静态二进制构建：
+Windows 上的 Podman 由 WSL2 虚拟机托管（`podman-machine-default`；实测 Podman 6.2.1 +
+WSL 3.0.5），但命令与容器都在 Windows 侧执行，**不需要** Ubuntu 里的 Podman。
+Restate 与 endpoint 放在同一个 pod 里，共享网络命名空间，这样容器回连 endpoint
+不经过 Windows 防火墙：
 
-```bash
-# WSL 内
-sudo apt install -y podman
+```powershell
+# 一键：启动 machine、构建 endpoint 镜像、创建并启动 pod
+.\scripts\restate_podman_win.ps1 up
 
-# 用本机已下载的 restate-server 构建镜像（无需拉基础镜像）
-bash scripts/restate_podman.sh build
-bash scripts/restate_podman.sh start
+# 注册（Restate 1.8 需要 use_http_11；只需一次，数据卷会保留）
+.\scripts\restate_podman_win.ps1 register
 
-# endpoint 也放在 WSL（容器用 host 网络，二者共享 127.0.0.1）
-ARV_RESTATE_APPROVAL=0 /root/arv2-venv/bin/python scripts/restate_serve.py \
-  --host 0.0.0.0 --port 9080 --db /root/restate/audit-podman.db
+# 运行一次
+curl.exe -X POST http://localhost:8080/AgentRun/run_podman_2/run ^
+  -H "content-type: application/json" ^
+  -d "{\"run_id\":\"run_podman_2\",\"task\":\"Python 官方教程 入门\",\"user_id\":\"alice\",\"org_id\":\"default\"}"
 
-# 注册；Restate 1.8 需要显式 use_http_11
-bash scripts/restate_podman.sh register
+# 状态 / 日志 / 停止
+.\scripts\restate_podman_win.ps1 status
+.\scripts\restate_podman_win.ps1 logs
+.\scripts\restate_podman_win.ps1 down
 ```
 
-- 镜像由 `deploy/restate/Containerfile.local` 定义，构建上下文包含静态二进制与
-  宿主 `ca-certificates.crt`（scratch 镜像没有根证书，缺了 Restate 会启动即 panic）；
-- 容器使用 `--network host`，因此只适用于 Linux/WSL；Podman Desktop 的 Windows
-  虚拟机需要改成端口映射，并把 endpoint 放进同一侧；
-- Windows 侧访问用 `http://localhost:9070`、`http://localhost:8080`。WSL 转发只
-  监听 IPv6 回环，`127.0.0.1` 可能被拒绝；
-- 实测记录见 [docs/reports/restate-podman.log.md](reports/restate-podman.log.md)。
+- pod `arv` 内含 `restate`（8080 ingress、9070 admin、5122 node）与 `arv-endpoint`
+  （9080，uvicorn）；endpoint 镜像由 `deploy/restate/Containerfile.endpoint` 构建，
+  基础镜像 `python:3.12-slim`，安装 `.[restate]`（extra 已包含 uvicorn）；
+- 审计库在命名卷 `arv-audit` 的 `/data/audit.db`，Restate 数据在 `arv-restate`，
+  重启 machine 不丢；
+- 必须设置 `RESTATE_ADVERTISED_HOST=127.0.0.1`：默认会通告 IPv6 链路本地地址，
+  节点自连失败并报 `Failed to auto provision the cluster`；
+- machine 重启后容器不会自动恢复，`up` 会重新 `podman pod start arv`；
+- Windows 防火墙默认对 python.exe 有 Inbound Block，所以不要把 endpoint 放在宿主机
+  再让容器回连；同 pod 是已验证的解法；
+- Linux/WSL 仍可使用 `scripts/restate_podman.sh` + `--network host`（见脚本注释）。
 
 **C. 不启动**
 

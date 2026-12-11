@@ -1,0 +1,11 @@
+# 在 Podman 机器内运行本项目 endpoint（与 Restate 容器同 pod）。
+# 构建上下文由 scripts/dev 或手工准备：pyproject.toml、README.md、LICENSE、src/、scripts/restate_serve.py。
+FROM python:3.12-slim
+ENV PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1
+WORKDIR /app
+COPY pyproject.toml README.md LICENSE ./
+COPY src ./src
+COPY scripts/restate_serve.py ./scripts/restate_serve.py
+RUN pip install --no-cache-dir -e ".[restate]"
+EXPOSE 9080
+ENTRYPOINT ["python", "scripts/restate_serve.py", "--host", "0.0.0.0", "--port", "9080"]

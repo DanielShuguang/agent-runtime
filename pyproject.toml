@@ -8,7 +8,7 @@ dependencies = []
 
 [project.optional-dependencies]
 # 只有连接真实 Restate 服务端时才需要；本地 durable 内核与默认测试不装它。
-restate = ["restate-sdk>=1.0"]
+restate = ["restate-sdk>=1.0", "uvicorn>=0.30"]
 dev = ["pytest>=8.0", "ruff>=0.6"]
 
 [project.scripts]

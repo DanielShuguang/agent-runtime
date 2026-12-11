@@ -179,12 +179,12 @@ endpoint 用 `scripts/restate_serve.py` 启动，详见
 [docs/10-restate-adapter.md](docs/10-restate-adapter.md)。真实服务端上的 30 分钟
 长跑、中途 `kill -9`、审批通过/拒绝实测记录在 `docs/reports/`。
 
-Windows + WSL 也可以用 Podman 跑 Restate 容器（本机已实测）：
+Windows 上更推荐 Podman：Restate 与 endpoint 跑在同一个 pod 里，一条命令启动
+（PowerShell，已验证 Podman 6.2.1 + WSL 3.0.5）：
 
-```bash
-bash scripts/restate_podman.sh build
-bash scripts/restate_podman.sh start
-bash scripts/restate_podman.sh register
+```powershell
+.\scripts\restate_podman_win.ps1 up
+.\scripts\restate_podman_win.ps1 register
 ```
 
 详见 [docs/06-environments.md](docs/06-environments.md) 的 D 节。
