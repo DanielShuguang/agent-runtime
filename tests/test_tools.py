@@ -289,3 +289,71 @@ def test_permissions_extra_and_denied() -> None:
     allowed = registry.allowed_tools(authed, available={"web_search", "fetch_page", "send_email"})
     assert allowed == {"web_search", "send_email"}
     assert "viewer" in tool_policy_snapshot(registry)
+
+# ---- 结果质量改进 -----------------------------------------------------------
+
+_RANKED_DDG_HTML = """
+<html><body>
+<div class="result">
+  <a class="result__a" href="//duckduckgo.com/l/?uddg=https%3A%2F%2Fwww.example.com%2F">示例站点首页</a>
+  <a class="result__snippet">这是站点首页，通常依赖 JavaScript 渲染。</a>
+</div>
+<div class="result">
+  <a class="result__a" href="//duckduckgo.com/l/?uddg=https%3A%2F%2Fdocs.example.com%2Ftutorial%2Fintro">入门教程</a>
+  <a class="result__snippet">文档页正文，静态 HTML，适合直接抓取和摘要。</a>
+</div>
+<div class="result">
+  <a class="result__a" href="//duckduckgo.com/l/?uddg=https%3A%2F%2Fblog.example.com%2Fpost%2F1">博客文章</a>
+  <a class="result__snippet">一篇博客。</a>
+</div>
+</body></html>
+"""
+
+
+def test_web_search_prefers_documentation_over_homepage(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(builtin, "_http_get", lambda url, timeout=15.0: _RANKED_DDG_HTML)
+    out = asyncio.run(builtin.web_search("示例", limit=3))
+    urls = [item["url"] for item in out["items"]]
+    assert urls == [
+        "https://docs.example.com/tutorial/intro",
+        "https://blog.example.com/post/1",
+        "https://www.example.com/",
+    ]
+
+
+def test_fetch_page_flags_javascript_fallback(monkeypatch: pytest.MonkeyPatch) -> None:
+    fallback = (
+        "<html><head><title>Fallback</title></head><body>"
+        "<p>This page displays a fallback because interactive scripts did not run.</p>"
+        "</body></html>"
+    )
+    monkeypatch.setattr(builtin, "_http_get", lambda url, timeout=15.0: fallback)
+    out = asyncio.run(builtin.fetch_page("https://example.com/home"))
+    assert out["usable"] is False
+    assert "JavaScript" in out["warning"]
+
+
+def test_summarize_skips_javascript_fallback_sentences() -> None:
+    text = (
+        "This page displays a fallback because interactive scripts did not run. "
+        "真正的正文在这里，介绍 Python 教程的入口和安装方式。"
+    )
+    out = asyncio.run(builtin.summarize(text))
+    assert out["usable"] is True
+    assert "fallback" not in out["summary"].lower()
+    assert "真正的正文" in out["summary"]
+
+    only_fallback = asyncio.run(builtin.summarize("This page displays a fallback because scripts did not run."))
+    assert only_fallback["usable"] is False
+    assert only_fallback["summary"] == ""
+
+def test_summarize_strips_documentation_navigation() -> None:
+    text = (
+        "主题\n自动\n明亮\n黑暗\n上一主题\n下一主题\n导航\n索引\n模块\n"
+        "Python 教程\n本教程面向新入门 Python 的程序员，介绍语言的基本概念。"
+    )
+    out = asyncio.run(builtin.summarize(text))
+    assert "自动 明亮" not in out["summary"]
+    assert "本教程面向新入门" in out["summary"]

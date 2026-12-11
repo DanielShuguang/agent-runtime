@@ -203,6 +203,40 @@ def _strip_tags(fragment: str) -> str:
     return " ".join(re.sub(r"<[^>]+>", " ", fragment).split())
 
 
+_DOC_PATH_HINTS = ("/doc", "/docs", "/tutorial", "/learn", "/guide", "/reference", "/manual")
+
+
+def _item_score(item: dict[str, str]) -> int:
+    """给搜索结果打一个粗略的质量分：文档页优先、首页降权。
+
+    这样做不是为了"猜哪个结果最权威"，而是避免把站点首页排在第一——首页
+    往往依赖 JavaScript 渲染，抓下来只有兜底提示。排序必须稳定，评测才可复现。
+    """
+    parsed = urllib.parse.urlparse(item.get("url", ""))
+    path = parsed.path.rstrip("/")
+    host = parsed.netloc.lower()
+    score = 0
+    if not path:
+        score -= 2  # 站点首页
+    low_path = path.lower()
+    if any(hint in low_path for hint in _DOC_PATH_HINTS):
+        score += 3
+    if host.startswith(("docs.", "developer.", "learn.")) or ".readthedocs." in host:
+        score += 2
+    if len(item.get("snippet", "")) >= 40:
+        score += 1
+    title = item.get("title", "").lower()
+    if any(word in title for word in ("教程", "文档", "tutorial", "documentation")):
+        score += 1
+    return score
+
+
+def _rank_items(items: list[dict[str, str]]) -> list[dict[str, str]]:
+    """按质量分排序；同分保持搜索引擎给出的原始顺序（稳定排序）。"""
+    ordered = sorted(enumerate(items), key=lambda pair: (-_item_score(pair[1]), pair[0]))
+    return [item for _, item in ordered]
+
+
 def _bing_search(query: str, limit: int) -> list[dict[str, str]]:
     """解析 Bing 结果页（``li.b_algo``）。
 
@@ -244,18 +278,19 @@ async def web_search(query: str, *, limit: int = 5) -> dict[str, Any]:
         raise ValueError("query 不能为空")
     if limit < 1 or limit > 20:
         raise ValueError(f"limit 必须在 1..20 之间，收到 {limit}")
+    candidate_limit = min(20, limit * 3)
     url = "https://html.duckduckgo.com/html/?q=" + urllib.parse.quote_plus(query)
     parser = _DuckDuckGoParser()
     try:
         parser.feed(_http_get(url))
-        items = parser.items[:limit]
+        items = parser.items[:candidate_limit]
     except Exception:  # noqa: BLE001 - 兜底到 Bing；两者都失败才算失败
         items = []
     if not items:
-        items = _bing_search(query, limit)
+        items = _bing_search(query, candidate_limit)
     if not items:
         raise RuntimeError(f"搜索 {query!r} 没有返回结果（DuckDuckGo 与 Bing 均失败）")
-    return {"query": query, "items": items}
+    return {"query": query, "items": _rank_items(items)[:limit]}
 
 
 # ---- fetch_page -------------------------------------------------------------
@@ -316,6 +351,31 @@ def _collapse(text: str) -> str:
     return "\n".join(line for line in lines if line)
 
 
+_JS_FALLBACK_MARKERS = (
+    "interactive scripts did not run",
+    "javascript is disabled",
+    "javascript must be enabled",
+    "requires javascript",
+    "enable javascript",
+    "fallback because",
+)
+
+
+def _page_quality(title: str, text: str) -> tuple[bool, str | None]:
+    """判断抓到的页面是否只是 JavaScript 兜底提示或近乎空白。
+
+    ``urllib`` 不执行脚本，很多现代站点会返回 "请开启 JavaScript" 的占位页；
+    这种页面正文看似有字，实际不可用，必须显式标出来，否则摘要会变成提示语。
+    """
+    sample = f"{title}\n{text[:2000]}".lower()
+    for marker in _JS_FALLBACK_MARKERS:
+        if marker in sample:
+            return False, "页面疑似依赖 JavaScript，抓到的是兜底/提示页，正文可能不可用"
+    if len(text.strip()) < 40:
+        return False, "页面正文过短或为空，可能是脚本渲染页"
+    return True, None
+
+
 async def fetch_page(url: str) -> dict[str, Any]:
     """抓取网页并抽正文，返回 ``{"url", "title", "text"}``（正文截断到 2 万字符）。"""
     _validate_fetch_url(url)
@@ -323,14 +383,48 @@ async def fetch_page(url: str) -> dict[str, Any]:
     parser = _TextExtractor()
     parser.feed(raw)
     text = _collapse("\n".join(parser.text_parts))[:_MAX_PAGE_CHARS]
+    title = " ".join("".join(parser.title_parts).split())
+    usable, warning = _page_quality(title, text)
     return {
         "url": url,
-        "title": " ".join("".join(parser.title_parts).split()),
+        "title": title,
         "text": text,
+        "usable": usable,
+        "warning": warning,
     }
 
 
 # ---- summarize --------------------------------------------------------------
+
+_NAV_WORDS = frozenset(
+    {
+        "主题", "自动", "明亮", "黑暗", "上一主题", "下一主题", "导航", "索引", "模块",
+        "上一页", "下一页", "当前页", "报告代码错误", "改进本页面", "显示源码",
+        "显示翻译源", "更新日志", "skip to content", "menu", "close", "search",
+        "donate", "登录", "注册", "目录", "首页",
+    }
+)
+
+
+def _strip_page_chrome(text: str) -> str:
+    """去掉文档站常见的导航行（主题切换、上一页/下一页、页脚链接等）。
+
+    只在"整行很短且命中导航词"时删除，避免误伤正文句子；这是为抽取式摘要做的
+    轻量清洗，不追求覆盖所有站点。
+    """
+    lines: list[str] = []
+    for line in text.splitlines():
+        stripped = line.strip()
+        if not stripped:
+            continue
+        if stripped in {"|", "»", "¶", "▲", "▼", "≡"}:
+            continue
+        low = stripped.lower()
+        if len(stripped) <= 12 and any(word in low for word in _NAV_WORDS):
+            continue
+        lines.append(stripped)
+    return " ".join(lines)
+
 
 _SENTENCE_SPLIT = re.compile(r"(?<=[。！？!?；;])|(?<=[.])\s+")
 
@@ -343,10 +437,19 @@ async def summarize(text: str, *, max_chars: int = 800) -> dict[str, Any]:
     """
     if max_chars < 20 or max_chars > _MAX_PAGE_CHARS:
         raise ValueError(f"max_chars 必须在 20..{_MAX_PAGE_CHARS} 之间")
-    cleaned = " ".join(text.split())
+    cleaned = " ".join(_strip_page_chrome(text).split())
     if not cleaned:
-        return {"summary": "", "truncated": False}
+        return {"summary": "", "truncated": False, "usable": False, "warning": "正文为空"}
     sentences = [s.strip() for s in _SENTENCE_SPLIT.split(cleaned) if s and s.strip()]
+    kept = [s for s in sentences if not any(m in s.lower() for m in _JS_FALLBACK_MARKERS)]
+    if not kept:
+        return {
+            "summary": "",
+            "truncated": False,
+            "usable": False,
+            "warning": "正文只有脚本兜底提示或空行，没有可摘要的内容",
+        }
+    sentences = kept
     out: list[str] = []
     length = 0
     for sentence in sentences:
@@ -356,7 +459,7 @@ async def summarize(text: str, *, max_chars: int = 800) -> dict[str, Any]:
         length += len(sentence)
     summary = "".join(out) if out else cleaned[:max_chars]
     truncated = len(summary) < len(cleaned)
-    return {"summary": summary[:max_chars], "truncated": truncated}
+    return {"summary": summary[:max_chars], "truncated": truncated, "usable": True, "warning": None}
 
 
 # ---- send_email -------------------------------------------------------------
