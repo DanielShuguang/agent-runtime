@@ -1,0 +1,462 @@
+"""最小 stdio MCP server：把内置的 AgentRuntime 暴露为 MCP 工具。
+
+这个模块只做协议适配，不复制运行时逻辑：每个工具调用创建一个
+``LocalRuntime``（SQLite 审计库 + 本地 durable journal），执行完即释放。
+这样在 DSH、Claude Desktop 等 MCP 客户端里可以直接：
+
+- ``runtime_run``      提交并执行一个任务；
+- ``runtime_submit``   只提交，稍后 ``runtime_execute`` 驱动（可跨进程恢复）；
+- ``runtime_inspect``  查看状态、步骤、待审批；
+- ``runtime_approve``  对 ``waiting_approval`` 的步骤批准或拒绝；
+- ``runtime_verify``   校验哈希链；
+- ``runtime_events``   列事件（排查用）。
+
+设计取舍：
+
+- 只依赖标准库与项目自身，不引入 MCP SDK；
+- 协议日志一律写 stderr，stdout 只输出 JSON-RPC，避免污染消息流；
+- 默认使用真实内置工具（联网搜索/抓取）；测试或离线演示可设
+  ``ARV_MCP_FAKE_TOOLS=1`` 换成确定性假工具；
+- 配置了 ``ARV_MCP_USERS``（``agent-runtime useradd --users-file`` 生成）时，
+  运行与审批都要求 ``token``，并按用户角色/组织校验；未配置时进入单用户
+  开发模式（仅限本机使用）。
+"""
+
+from __future__ import annotations
+
+import argparse
+import asyncio
+import json
+import os
+import sys
+import traceback
+from pathlib import Path
+from typing import Any
+
+from .audit.db import Database
+from .runtime.local import LocalRuntime, RuntimeOptions
+from .runtime.planner import ScriptedPlanner
+from .tools.builtin import BUILTIN_TOOLS
+from .tools.gateway import Gateway, ToolSpec
+from .tools.permissions import Role, User, UserRegistry
+
+PROTOCOL_VERSION = "2024-11-05"
+SERVER_NAME = "agent-runtime"
+SERVER_VERSION = "0.1.0"
+
+DEFAULT_DB = Path(os.environ.get("ARV_MCP_DB") or (Path.cwd() / ".data" / "mcp-runtime.db"))
+
+TOOLS: list[dict[str, Any]] = [
+    {
+        "name": "runtime_run",
+        "description": "提交并执行一个任务，返回运行摘要（completed / waiting_approval / failed 等）。",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "task": {"type": "string", "description": "任务描述"},
+                "user_id": {"type": "string", "description": "用户 ID（未配置 users 文件时使用）"},
+                "org_id": {"type": "string", "description": "组织 ID（未配置 users 文件时使用）"},
+                "approval": {"type": "boolean", "description": "是否让发送邮件步骤需要人工审批"},
+                "token": {"type": "string", "description": "配置了 users 文件时必填"},
+            },
+            "required": ["task"],
+        },
+    },
+    {
+        "name": "runtime_submit",
+        "description": "只提交任务、不执行，返回 run_id，随后可用 runtime_execute 驱动。",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "task": {"type": "string"},
+                "user_id": {"type": "string"},
+                "org_id": {"type": "string"},
+                "run_id": {"type": "string", "description": "可选，自定义 run_id"},
+                "token": {"type": "string"},
+            },
+            "required": ["task"],
+        },
+    },
+    {
+        "name": "runtime_execute",
+        "description": "执行或恢复一个已提交的 run，返回运行摘要。",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "run_id": {"type": "string"},
+                "approval": {"type": "boolean"},
+                "token": {"type": "string"},
+            },
+            "required": ["run_id"],
+        },
+    },
+    {
+        "name": "runtime_inspect",
+        "description": "查看 run 的状态、步骤、事件数与待审批步骤。",
+        "inputSchema": {
+            "type": "object",
+            "properties": {"run_id": {"type": "string"}},
+            "required": ["run_id"],
+        },
+    },
+    {
+        "name": "runtime_approve",
+        "description": "批准或拒绝当前待审批步骤，并立即恢复执行。",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "run_id": {"type": "string"},
+                "step_id": {"type": "string"},
+                "decision": {"type": "string", "enum": ["approved", "rejected"]},
+                "note": {"type": "string"},
+                "token": {"type": "string", "description": "配置了 users 文件时必填"},
+            },
+            "required": ["run_id", "step_id", "decision"],
+        },
+    },
+    {
+        "name": "runtime_verify",
+        "description": "校验 run 的审计哈希链，返回事件数与是否完整。",
+        "inputSchema": {
+            "type": "object",
+            "properties": {"run_id": {"type": "string"}},
+            "required": ["run_id"],
+        },
+    },
+    {
+        "name": "runtime_events",
+        "description": "列出 run 的审计事件（默认最后 20 条），用于排查。",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "run_id": {"type": "string"},
+                "limit": {"type": "integer", "description": "1-200，默认 20"},
+            },
+            "required": ["run_id"],
+        },
+    },
+]
+
+
+class ToolInputError(ValueError):
+    """工具参数或身份校验失败（会作为 isError 返回给客户端）。"""
+
+
+def _fake_tools() -> dict[str, ToolSpec]:
+    """离线确定性工具，供测试与演示使用。"""
+
+    async def web_search(query: str, limit: int = 5) -> dict[str, Any]:
+        return {
+            "query": query,
+            "items": [
+                {
+                    "title": "示例结果",
+                    "url": "https://example.com/a",
+                    "snippet": "离线演示用搜索结果。",
+                }
+            ][: max(1, min(int(limit), 5))],
+        }
+
+    async def fetch_page(url: str) -> dict[str, Any]:
+        return {"url": url, "title": "示例页面", "text": "这是离线演示用的页面正文。"}
+
+    async def summarize(text: str, max_chars: int = 800) -> dict[str, Any]:
+        return {"summary": text[:max_chars], "truncated": len(text) > max_chars}
+
+    async def send_email(
+        to: str,
+        body: str,
+        subject: str = "Agent 结果",
+        idempotency_key: str = "",
+    ) -> dict[str, Any]:
+        return {
+            "external_id": "mail_fake_" + (idempotency_key or "0")[:8],
+            "deduped": False,
+            "mode": "fake",
+            "to": to,
+            "path": "",
+        }
+
+    return {
+        "web_search": ToolSpec("web_search", ("query",), False, web_search),
+        "fetch_page": ToolSpec("fetch_page", ("url",), False, fetch_page),
+        "summarize": ToolSpec("summarize", ("text",), False, summarize),
+        "send_email": ToolSpec("send_email", ("to", "body"), True, send_email, requires_approval=True),
+    }
+
+
+def _build_gateway() -> Gateway:
+    fake = os.environ.get("ARV_MCP_FAKE_TOOLS", "").lower() in {"1", "true", "yes", "on"}
+    tools = _fake_tools() if fake else dict(BUILTIN_TOOLS)
+    # 长任务可能单步抓取较慢，给足超时；审批仍由计划字段与运行时控制。
+    return Gateway(tools, allowed=frozenset(tools), timeout_s=600.0)
+
+
+def _open_runtime(db_path: Path, *, approval: bool, users_file: str | None) -> LocalRuntime:
+    db_path.parent.mkdir(parents=True, exist_ok=True)
+    db = Database(f"sqlite:///{db_path.as_posix()}")
+    registry = UserRegistry.load(users_file) if users_file else None
+    return LocalRuntime(
+        db,
+        planner=ScriptedPlanner(with_approval=approval),
+        gateway=_build_gateway(),
+        registry=registry,
+        options=RuntimeOptions(tool_timeout_s=600.0),
+    )
+
+
+def _identity(args: dict[str, Any], runtime: LocalRuntime) -> tuple[str, str]:
+    """返回 (user_id, org_id)：配置了用户文件时以服务端注册表为准。"""
+    registry = getattr(runtime, "registry", None)
+    if registry is not None:
+        token = args.get("token") or ""
+        user = registry.authenticate(token)
+        if user is None:
+            raise ToolInputError("token 无效或缺失；请先用 useradd 创建用户")
+        return user.id, user.org_id
+    return str(args.get("user_id") or "mcp_user"), str(args.get("org_id") or "default")
+
+
+def _approver(args: dict[str, Any], runtime: LocalRuntime) -> User:
+    registry = getattr(runtime, "registry", None)
+    if registry is not None:
+        token = args.get("token") or ""
+        user = registry.authenticate(token)
+        if user is None:
+            raise ToolInputError("token 无效或缺失")
+        return user
+    # 单用户开发模式：只在本机、未配置用户文件时生效。
+    return User("mcp_operator", str(args.get("org_id") or "default"), Role.OPERATOR)
+
+
+def _state_summary(runtime: LocalRuntime, run_id: str) -> dict[str, Any]:
+    state = runtime.get_state(run_id)
+    steps: dict[str, Any] = {}
+    for step in state.plan or []:
+        sid = step["step_id"] if isinstance(step, dict) else getattr(step, "step_id", str(step))
+        entry = state.steps.get(sid)
+        if entry is None:
+            continue
+        steps[sid] = {
+            "status": entry.status,
+            "tool": getattr(entry, "tool", None),
+            "result": _truncate(entry.result),
+        }
+    return {
+        "run_id": run_id,
+        "status": state.status,
+        "task": state.task,
+        "user_id": state.user_id,
+        "org_id": state.org_id,
+        "event_count": state.event_count,
+        "tool_calls": state.tool_calls,
+        "pending_approval": state.pending_approval,
+        "steps": steps,
+    }
+
+
+def _truncate(value: Any, limit: int = 600) -> Any:
+    if value is None:
+        return None
+    text = json.dumps(value, ensure_ascii=False, default=str)
+    if len(text) <= limit:
+        return value
+    return text[:limit] + "...(截断)"
+
+
+async def _dispatch(name: str, args: dict[str, Any], db_path: Path, users_file: str | None) -> dict[str, Any]:
+    approval = bool(args.get("approval", False))
+    runtime = _open_runtime(db_path, approval=approval, users_file=users_file)
+    try:
+        if name == "runtime_run":
+            task = str(args.get("task") or "").strip()
+            if not task:
+                raise ToolInputError("task 不能为空")
+            user_id, org_id = _identity(args, runtime)
+            return await runtime.run(task, user_id=user_id, org_id=org_id)
+
+        if name == "runtime_submit":
+            task = str(args.get("task") or "").strip()
+            if not task:
+                raise ToolInputError("task 不能为空")
+            user_id, org_id = _identity(args, runtime)
+            run_id = runtime.submit(
+                task,
+                user_id=user_id,
+                org_id=org_id,
+                run_id=args.get("run_id") or None,
+            )
+            return {"run_id": run_id, "status": "queued"}
+
+        if name == "runtime_execute":
+            run_id = _require_run_id(args)
+            return await runtime.execute(run_id)
+
+        if name == "runtime_inspect":
+            run_id = _require_run_id(args)
+            return _state_summary(runtime, run_id)
+
+        if name == "runtime_approve":
+            run_id = _require_run_id(args)
+            step_id = str(args.get("step_id") or "").strip()
+            if not step_id:
+                raise ToolInputError("step_id 不能为空")
+            decision = str(args.get("decision") or "").strip()
+            if decision not in {"approved", "rejected"}:
+                raise ToolInputError("decision 只能是 approved 或 rejected")
+            by = _approver(args, runtime)
+            return await runtime.approve(
+                run_id,
+                step_id,
+                decision=decision,
+                by=by,
+                note=str(args.get("note") or ""),
+            )
+
+        if name == "runtime_verify":
+            run_id = _require_run_id(args)
+            runtime.verify(run_id)
+            return {"run_id": run_id, "ok": True, "event_count": len(runtime.events(run_id))}
+
+        if name == "runtime_events":
+            run_id = _require_run_id(args)
+            limit = int(args.get("limit") or 20)
+            limit = max(1, min(limit, 200))
+            events = runtime.events(run_id)[-limit:]
+            return {
+                "run_id": run_id,
+                "events": [
+                    {
+                        "seq": event.seq,
+                        "type": event.type,
+                        "payload": _truncate(event.payload, 400),
+                    }
+                    for event in events
+                ],
+            }
+    finally:
+        runtime.close()
+    raise ToolInputError(f"未知工具：{name}")
+
+
+def _require_run_id(args: dict[str, Any]) -> str:
+    run_id = str(args.get("run_id") or "").strip()
+    if not run_id:
+        raise ToolInputError("run_id 不能为空")
+    return run_id
+
+
+def _reply(request_id: Any, *, result: Any = None, error: dict[str, Any] | None = None) -> dict[str, Any]:
+    message: dict[str, Any] = {"jsonrpc": "2.0", "id": request_id}
+    if error is not None:
+        message["error"] = error
+    else:
+        message["result"] = result
+    return message
+
+
+def handle(request: dict[str, Any], db_path: Path, users_file: str | None) -> dict[str, Any] | None:
+    """处理一条 JSON-RPC 请求；通知返回 None。"""
+    method = request.get("method")
+    request_id = request.get("id")
+    params = request.get("params") or {}
+
+    if method == "initialize":
+        requested = params.get("protocolVersion") if isinstance(params, dict) else None
+        version = requested if isinstance(requested, str) and requested in {
+            "2024-11-05",
+            "2025-03-26",
+            "2025-06-18",
+        } else PROTOCOL_VERSION
+        return _reply(
+            request_id,
+            result={
+                "protocolVersion": version,
+                "capabilities": {"tools": {"listChanged": False}},
+                "serverInfo": {"name": SERVER_NAME, "version": SERVER_VERSION},
+            },
+        )
+
+    if method == "ping":
+        return _reply(request_id, result={})
+
+    if method == "tools/list":
+        return _reply(request_id, result={"tools": TOOLS})
+
+    if method == "tools/call":
+        name = str(params.get("name") or "")
+        arguments = params.get("arguments") or {}
+        if not isinstance(arguments, dict):
+            return _reply(
+                request_id,
+                error={"code": -32602, "message": "arguments 必须是对象"},
+            )
+        try:
+            result = asyncio.run(_dispatch(name, arguments, db_path, users_file))
+        except ToolInputError as exc:
+            return _reply(request_id, result=_tool_error(str(exc)))
+        except KeyError as exc:
+            return _reply(request_id, result=_tool_error(f"run 不存在：{exc}"))
+        except Exception as exc:  # noqa: BLE001 - 工具错误统一回报给客户端
+            traceback.print_exc(file=sys.stderr)
+            return _reply(request_id, result=_tool_error(f"{type(exc).__name__}: {exc}"))
+        return _reply(request_id, result=_tool_ok(result))
+
+    if method in {"notifications/initialized", "notifications/cancelled"}:
+        return None
+
+    if request_id is None:
+        return None
+    return _reply(request_id, error={"code": -32601, "message": f"不支持的方法：{method}"})
+
+
+def _tool_ok(payload: Any) -> dict[str, Any]:
+    return {
+        "content": [{"type": "text", "text": json.dumps(payload, ensure_ascii=False, default=str)}],
+        "isError": False,
+    }
+
+
+def _tool_error(message: str) -> dict[str, Any]:
+    return {"content": [{"type": "text", "text": message}], "isError": True}
+
+
+def serve(*, db_path: Path, users_file: str | None) -> int:
+    for stream in (sys.stdin, sys.stdout):
+        try:
+            stream.reconfigure(encoding="utf-8")  # type: ignore[union-attr]
+        except (AttributeError, ValueError):
+            pass
+    print(f"[mcp] {SERVER_NAME} 已启动，审计库 {db_path}", file=sys.stderr, flush=True)
+    for line in sys.stdin:
+        line = line.strip()
+        if not line:
+            continue
+        try:
+            request = json.loads(line)
+        except json.JSONDecodeError as exc:
+            print(f"[mcp] 非法 JSON：{exc}", file=sys.stderr, flush=True)
+            continue
+        if not isinstance(request, dict):
+            continue
+        response = handle(request, db_path, users_file)
+        if response is not None:
+            sys.stdout.write(json.dumps(response, ensure_ascii=False, default=str) + "\n")
+            sys.stdout.flush()
+    return 0
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description="agent-runtime 的 stdio MCP server")
+    parser.add_argument("--db", default=str(DEFAULT_DB), help="审计库路径")
+    parser.add_argument(
+        "--users-file",
+        default=os.environ.get("ARV_MCP_USERS") or None,
+        help="用户文件；配置后所有调用都需要 token",
+    )
+    args = parser.parse_args(argv)
+    return serve(db_path=Path(args.db), users_file=args.users_file)
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

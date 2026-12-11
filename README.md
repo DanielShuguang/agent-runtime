@@ -189,6 +189,21 @@ Windows 上更推荐 Podman：Restate 与 endpoint 跑在同一个 pod 里，一
 
 详见 [docs/06-environments.md](docs/06-environments.md) 的 D 节。
 
+## 接入 DSH / MCP（可选）
+
+本项目自带一个 stdio MCP server，可以直接被 DeepSeek Harness、Claude Desktop 等
+宿主当作工具集使用，暴露 `runtime_run / submit / execute / inspect / approve /
+verify / events` 七个工具：
+
+```bash
+python -m agent_runtime.mcp_server --db sqlite:///./.data/mcp.db
+```
+
+在 DSH 的 profile patch 里插入 `@deepseek-ai/dsh-mcp-client` 一行即可接入；Windows
+上要显式传 `SYSTEMROOT`、`PATH` 等系统变量，否则搜索引擎会失败。配置示例、工具表
+与安全边界见 [docs/14-mcp-server.md](docs/14-mcp-server.md)，仓库内
+[dsh/agent-runtime-mcp/](dsh/agent-runtime-mcp/) 是可分发的 patch。
+
 ## 目录
 
 ```text
@@ -211,7 +226,7 @@ bash scripts/dev.sh          # ruff + 全量 pytest
 .venv/bin/python -m pytest -o addopts="" -q
 ```
 
-当前基线：**208 项测试**、ruff 全绿；含真实子进程崩溃、并发账本、SSRF/头注入、
+当前基线：**215 项测试**、ruff 全绿；含真实子进程崩溃、并发账本、SSRF/头注入、
 MCP 环境隔离等回归用例。
 
 ## 已知边界
@@ -238,6 +253,7 @@ MCP 环境隔离等回归用例。
 | [docs/10-restate-adapter.md](docs/10-restate-adapter.md) | Restate 适配与实测 |
 | [docs/11-acceptance.md](docs/11-acceptance.md) | 需求验收证据 |
 | [docs/13-code-review.md](docs/13-code-review.md) | 代码审查与残余风险 |
+| [docs/14-mcp-server.md](docs/14-mcp-server.md) | 作为 MCP Server 接入宿主 |
 | [docs/benchmark-report.md](docs/benchmark-report.md) | 评测报告 |
 
 ## 许可证

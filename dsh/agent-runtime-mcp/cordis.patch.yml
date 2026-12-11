@@ -1,0 +1,23 @@
+- insert:
+    - id: agent-runtime-mcp
+      name: '@deepseek-ai/dsh-mcp-client'
+      config:
+        serverName: agent_runtime
+        transport: stdio
+        command: 'E:\\workspace\\full-stack\\agent-runtime-v2\\.venv\\Scripts\\python.exe'
+        args:
+          - '-X'
+          - 'utf8'
+          - '-m'
+          - 'agent_runtime.mcp_server'
+        cwd: 'E:\\workspace\\full-stack\\agent-runtime-v2'
+        env:
+          ARV_MCP_DB: 'E:\\workspace\\full-stack\\agent-runtime-v2\\.data\\mcp-dsh.db'
+          SYSTEMROOT: 'C:\\WINDOWS'
+          WINDIR: 'C:\\WINDOWS'
+          COMSPEC: 'C:\\WINDOWS\\system32\\cmd.exe'
+          PATH: 'C:\\WINDOWS\\system32;C:\\WINDOWS;C:\\WINDOWS\\System32\\Wbem;C:\\WINDOWS\\System32\\WindowsPowerShell\\v1.0\\'
+          TEMP: 'C:\\Users\\DanielHu\\AppData\\Local\\Temp'
+          TMP: 'C:\\Users\\DanielHu\\AppData\\Local\\Temp'
+          USERPROFILE: 'C:\\Users\\DanielHu'
+        failOnStartupError: true
