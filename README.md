@@ -95,6 +95,27 @@ py -m venv .venv
 
 `Windows` 下注意 `-X utf8`，否则控制台按 GBK 解码中文会花屏。装好后也可直接用入口 `arv2 doctor`。
 
+### 接真实模型（可选）
+
+仓库只提交配置模板，真实密钥写进本地文件，不会进 git：
+
+```powershell
+# 1. 生成配置（已存在则跳过；config/llm.toml 已被 .gitignore 忽略）
+Copy-Item config\llm.example.toml config\llm.toml
+# 2. 编辑 config/llm.toml：base_url、api_key、model
+#    模板里已列好 DeepSeek / OpenAI / 通义千问 / Ollama 的地址示例
+# 3. 自检（发一次最小请求，打印脱敏配置与模型回复）
+.\.venv\Scripts\python.exe -X utf8 -m agent_runtime_v2.cli llm-check
+# 4. 用真模型规划 / 运行
+.\.venv\Scripts\python.exe -X utf8 -m agent_runtime_v2.cli plan --llm-config config\llm.toml --task "调研 MCP 协议现状"
+.\.venv\Scripts\python.exe -X utf8 -m agent_runtime_v2.cli run "调研 MCP 协议现状" --token <token> --llm-config config\llm.toml
+```
+
+实现是标准库的 OpenAI 兼容 `/chat/completions` 客户端（`src/agent_runtime_v2/llm.py`），
+不装 SDK；换供应商只改 `base_url` 与 `model`。也支持 `[headers]` 附加请求头。
+自检只认 `config/llm.toml`（或 `ARV2_LLM_CONFIG` 指向的文件），api_key 是占位符时会
+直接提示去填，不会发请求。
+
 Restate 服务端在本机需要走 WSL（无 Windows 二进制）。2026-12-10 已在 WSL 用
 Restate 1.8.1 + restate-sdk 1.6.0 跑通真实 5 步与 kill -9 恢复，完整命令见
 [docs/10-restate-adapter.md](docs/10-restate-adapter.md) §5，记录见

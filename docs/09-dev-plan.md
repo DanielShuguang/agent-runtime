@@ -126,7 +126,9 @@ class UserRegistry:
 | R9 | 技能包、长任务、并发与 30 分钟 soak | 已完成并提交（2078325） | `tests/test_skills.py`（26 项）、`tests/test_concurrency.py`（2 项）、soak/长跑报告 |
 | R7+ | 可替换 harness 对比矩阵 | 已完成并提交（bb80b3f） | `scripts/bench_matrix.py`、`docs/benchmark-report.md` |
 | R10 | 文档、验收报告、Restate 说明 | 已完成（本文档、README、HANDOFF、docs/11） | — |
+| R11 | 真实模型接入（配置模板 + 标准库客户端 + `llm-check`） | 已完成并提交 | `config/llm.example.toml`、`src/agent_runtime_v2/llm.py`、`tests/test_llm.py`（7 项） |
 
-当前全量：177 个测试通过，`ruff check src tests scripts` 全绿（2026-12-10）。
-Restate 已补真实端到端与 kill -9；**Restate 审批路径、Restate 30 分钟长跑、真实模型、
-多 worker** 仍明确未验证，见 `docs/11-acceptance.md` 末表。
+当前全量：184 个测试通过，`ruff check src tests scripts` 全绿（2026-12-11）。
+Restate 已补真实端到端、kill -9、审批、30 分钟长跑与长任务中途崩溃；真实模型只剩
+“填入密钥后跑一次 `llm-check`/`plan --llm-config`”这一步，多 worker 仍明确不在范围，
+见 `docs/11-acceptance.md` 末表。

@@ -1,0 +1,31 @@
+# ============================================================
+#  LLM 配置模板（OpenAI 兼容接口，标准库实现，无需安装 SDK）
+#
+#  用法：
+#    1. 复制本文件为 config/llm.toml（已被 .gitignore 忽略，不会提交）
+#    2. 填入 base_url、api_key、model
+#    3. 自检：.venv\Scripts\python.exe -m agent_runtime_v2.cli llm-check
+#    4. 用真模型规划：arv2 plan --llm-config config/llm.toml
+#                   arv2 run "<任务>" --token <token> --llm-config config/llm.toml
+#
+#  常见供应商的 base_url（都要带 /v1）：
+#    DeepSeek   https://api.deepseek.com/v1         model = "deepseek-chat"
+#    OpenAI     https://api.openai.com/v1           model = "gpt-4o-mini"
+#    通义千问   https://dashscope.aliyuncs.com/compatible-mode/v1  model = "qwen-plus"
+#    Ollama     http://127.0.0.1:11434/v1           model = "qwen2.5:7b"
+# ============================================================
+
+provider = "openai-compatible"
+base_url = "https://api.deepseek.com/v1"
+# 把下一行换成你的真实密钥（不要再提交到仓库；本文件本身不会被提交）
+api_key = "sk-替换为你的密钥"
+model = "deepseek-chat"
+
+# 规划任务建议用低温，减少跑偏
+temperature = 0.0
+max_tokens = 2048
+timeout_s = 60.0
+
+# 需要额外请求头时打开（例如某些网关要求 X-Api-Key）
+# [headers]
+# "X-Api-Key" = "和 api_key 不同的网关密钥"

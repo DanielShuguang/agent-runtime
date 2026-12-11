@@ -17,6 +17,7 @@ import platform
 import secrets
 import sys
 import tempfile
+import time
 from pathlib import Path
 from typing import Any
 
@@ -28,8 +29,9 @@ from .domain.events import EventType
 from .eval.datasets import ALL_TASKS
 from .eval.local_adapter import LocalHarnessAdapter, offline_tool_specs
 from .eval.runner import compare, summarize, to_markdown
+from .llm import LLMCallError, LLMConfigError, build_llm, load_llm_config, redact
 from .runtime.local import LocalRuntime, RuntimeOptions
-from .runtime.planner import ScriptedPlanner
+from .runtime.planner import LLMPlanner, PlanRejected, ScriptedPlanner
 from .tools.builtin import BUILTIN_TOOLS
 from .tools.gateway import Gateway, call_key
 from .tools.permissions import Role, User, UserRegistry
@@ -169,10 +171,38 @@ def cmd_doctor(args: argparse.Namespace) -> int:
     return 0
 
 
+def _planner_from_args(args: argparse.Namespace) -> Any:
+    """按 ``--llm-config`` 选择真模型规划器，否则用确定性计划器。
+
+    模型配置缺失/占位符/接口不可达时抛 :class:`LLMConfigError` 或
+    :class:`LLMCallError`，由调用方转成中文错误与退出码 1。
+    """
+    config_path = getattr(args, "llm_config", None)
+    if not config_path:
+        return ScriptedPlanner(with_approval=getattr(args, "approval", False))
+    config = load_llm_config(config_path)
+    print(f"使用模型：{config.model}（{config.base_url}，密钥 {redact(config)['api_key']}）")
+    return LLMPlanner(
+        config.model,
+        temperature=config.temperature,
+        llm=build_llm(config),
+    )
+
+
 def cmd_plan(args: argparse.Namespace) -> int:
-    """用确定性计划器生成计划并打印 JSON（不连模型、不连 Restate）。"""
-    planner = ScriptedPlanner(with_approval=args.approval)
-    plan = planner.plan(args.task)
+    """生成计划并打印 JSON；``--llm-config`` 时走真模型，否则用确定性计划器。"""
+    try:
+        planner = _planner_from_args(args)
+        plan = planner.plan(args.task)
+    except LLMConfigError as exc:
+        _err(f"LLM 配置不可用：{exc}")
+        return 1
+    except LLMCallError as exc:
+        _err(f"模型调用失败：{exc}")
+        return 1
+    except PlanRejected as exc:
+        _err(f"模型没有产出合法计划：{exc}")
+        return 1
     print(json.dumps(plan.as_dict(), ensure_ascii=False, indent=2))
     if args.keys:
         print("\n== 幂等键预览（纯函数，重放时一致）==")
@@ -180,6 +210,27 @@ def cmd_plan(args: argparse.Namespace) -> int:
             if step.kind == "tool" and step.tool:
                 key = call_key("run_demo", step.step_id, step.tool, step.args)
                 print(f"  {step.step_id} {step.tool:<12} {key}")
+    return 0
+
+
+def cmd_llm_check(args: argparse.Namespace) -> int:
+    """只发一次最小 chat 请求，确认配置里的密钥、地址、模型名都能用。"""
+    try:
+        config = load_llm_config(args.config)
+    except LLMConfigError as exc:
+        _err(str(exc))
+        return 1
+    print("== LLM 配置（密钥已脱敏） ==")
+    print(json.dumps(redact(config), ensure_ascii=False, indent=2))
+    started = time.perf_counter()
+    try:
+        text = build_llm(config)(args.prompt)
+    except LLMCallError as exc:
+        _err(f"连通性检查失败：{exc}")
+        return 1
+    elapsed = time.perf_counter() - started
+    print(f"== 模型回复（{elapsed:.2f}s） ==")
+    print(text.strip())
     return 0
 
 
@@ -268,13 +319,17 @@ def cmd_run(args: argparse.Namespace) -> int:
         os.environ["ARV2_OUTBOX_DIR"] = str(Path(args.outbox).resolve())
     runtime: LocalRuntime | None = None
     try:
+        planner = _planner_from_args(args)
         runtime = _open_runtime(
             db_url=_db_url(args.db),
             registry=registry,
-            planner=ScriptedPlanner(with_approval=args.approval),
+            planner=planner,
         )
         summary = asyncio.run(runtime.run(args.task, user_id=user.id, org_id=user.org_id))
         state = runtime.get_state(summary["run_id"])
+    except (LLMConfigError, LLMCallError, PlanRejected) as exc:
+        _err(f"模型不可用：{exc}")
+        return 1
     except Exception as exc:  # noqa: BLE001 - CLI 边界统一转成中文错误与退出码
         _err(f"运行失败：{exc}")
         return 1
@@ -414,11 +469,31 @@ def build_parser() -> argparse.ArgumentParser:
     doctor = sub.add_parser("doctor", help="环境与边界检查")
     doctor.set_defaults(func=cmd_doctor)
 
-    plan = sub.add_parser("plan", help="用确定性计划器生成计划")
+    plan = sub.add_parser("plan", help="生成计划（默认确定性；可接真模型）")
     plan.add_argument("--task", default="调研 MCP 协议的现状", help="任务描述")
     plan.add_argument("--approval", action="store_true", help="让 send_email 步骤需要审批")
     plan.add_argument("--keys", action="store_true", help="同时预览每步的幂等键")
+    plan.add_argument(
+        "--llm-config",
+        default=None,
+        metavar="PATH",
+        help="LLM 配置 TOML；给了就用真模型规划（默认不连模型）",
+    )
     plan.set_defaults(func=cmd_plan)
+
+    llm_check = sub.add_parser("llm-check", help="检查 LLM 配置与密钥连通性")
+    llm_check.add_argument(
+        "--config",
+        default=None,
+        metavar="PATH",
+        help="配置路径（默认 config/llm.toml，可用 ARV2_LLM_CONFIG 覆盖）",
+    )
+    llm_check.add_argument(
+        "--prompt",
+        default="这是一次连通性检查，请只回复两个字：可用",
+        help="自检用的最小 prompt",
+    )
+    llm_check.set_defaults(func=cmd_llm_check)
 
     demo = sub.add_parser("ledger-demo", help="内存账本走一遍生命周期")
     demo.add_argument("--task", default="调研 MCP 协议的现状", help="任务描述")
@@ -455,6 +530,12 @@ def build_parser() -> argparse.ArgumentParser:
     )
     run.add_argument("--outbox", default=None, help="发信 outbox 目录（覆盖 ARV2_OUTBOX_DIR）")
     run.add_argument("--approval", action="store_true", help="让 send_email 步骤先请求审批")
+    run.add_argument(
+        "--llm-config",
+        default=None,
+        metavar="PATH",
+        help="LLM 配置 TOML；给了就用真模型规划（默认用确定性计划器）",
+    )
     run.set_defaults(func=cmd_run)
 
     approve = sub.add_parser("approve", help="批准或拒绝等待中的步骤")
