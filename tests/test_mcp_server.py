@@ -13,7 +13,7 @@ import pytest
 REPO_ROOT = Path(__file__).resolve().parents[1]
 
 
-def _call(db: Path, messages: list[dict]) -> list[dict]:
+def _call(db: Path, messages: list[dict], env_extra: dict | None = None) -> list[dict]:
     """启动一次 server，发送消息，读到 EOF 后解析所有响应。"""
     env = dict(os.environ)
     env.update(
@@ -23,6 +23,8 @@ def _call(db: Path, messages: list[dict]) -> list[dict]:
             "PYTHONPATH": str(REPO_ROOT / "src"),
         }
     )
+    if env_extra:
+        env.update(env_extra)
     payload = "\n".join(json.dumps(m, ensure_ascii=False) for m in messages) + "\n"
     completed = subprocess.run(
         [sys.executable, "-X", "utf8", "-m", "agent_runtime.mcp_server", "--db", str(db)],
@@ -294,3 +296,89 @@ def test_unknown_method_returns_jsonrpc_error(tmp_path: Path, method: str) -> No
         [{"jsonrpc": "2.0", "id": 9, "method": method}],
     )
     assert replies[0]["error"]["code"] == -32601
+
+def _tool_payload(msg_id: int, name: str, arguments: dict) -> dict:
+    return {"jsonrpc": "2.0", "id": msg_id, "method": "tools/call", "params": {"name": name, "arguments": arguments}}
+
+
+def test_memory_tools_roundtrip_and_user_isolation(tmp_path: Path) -> None:
+    replies = _call(
+        tmp_path / "mcp.db",
+        [
+            {"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {}},
+            _tool_payload(2, "runtime_memory_remember", {"key": "常用语言", "value": "Python", "tags": ["偏好"], "user_id": "alice"}),
+            _tool_payload(3, "runtime_memory_remember", {"key": "常用语言", "value": "Rust", "user_id": "bob"}),
+            _tool_payload(4, "runtime_memory_recall", {"query": "语言", "user_id": "alice"}),
+            _tool_payload(5, "runtime_memory_forget", {"key": "常用语言", "user_id": "alice"}),
+            _tool_payload(6, "runtime_memory_recall", {"user_id": "alice"}),
+            _tool_payload(7, "runtime_memory_recall", {"user_id": "bob"}),
+        ],
+    )
+    saved = _tool_text(replies[1])
+    assert saved["ok"] is True and saved["user_id"] == "alice"
+    recalled = _tool_text(replies[3])
+    assert recalled["count"] == 1
+    assert recalled["facts"][0]["value"] == "Python"
+    assert recalled["facts"][0]["tags"] == ("偏好",) or recalled["facts"][0]["tags"] == ["偏好"]
+    assert _tool_text(replies[4])["ok"] is True
+    assert _tool_text(replies[5])["count"] == 0
+    bob = _tool_text(replies[6])
+    assert bob["count"] == 1 and bob["facts"][0]["value"] == "Rust"
+
+
+def test_memory_rejects_invalid_scope_and_confidence(tmp_path: Path) -> None:
+    replies = _call(
+        tmp_path / "mcp.db",
+        [
+            {"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {}},
+            _tool_payload(2, "runtime_memory_remember", {"key": "k", "value": "v", "scope": "run"}),
+            _tool_payload(3, "runtime_memory_remember", {"key": "k", "value": "v", "confidence": 1.5}),
+        ],
+    )
+    for reply in replies[1:]:
+        assert reply["result"]["isError"] is True
+
+
+def test_skills_tools_list_and_match(tmp_path: Path) -> None:
+    skills_dir = tmp_path / "skills"
+    skill_dir = skills_dir / "web-research"
+    skill_dir.mkdir(parents=True)
+    (skill_dir / "SKILL.md").write_text(
+        "---\n"
+        "name: web-research\n"
+        "description: 资料调研技能\n"
+        "keywords: 调研, 搜索\n"
+        "---\n"
+        "# 调研\n\n先找两个独立来源，再总结。\n",
+        encoding="utf-8",
+    )
+    replies = _call(
+        tmp_path / "mcp.db",
+        [
+            {"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {}},
+            _tool_payload(2, "runtime_skills_list", {}),
+            _tool_payload(3, "runtime_skills_match", {"task": "帮我做一次资料调研"}),
+            _tool_payload(4, "runtime_skills_match", {"task": "写一段代码", "limit": 2}),
+        ],
+        env_extra={"ARV_MCP_SKILLS": str(skills_dir)},
+    )
+    listed = _tool_text(replies[1])
+    assert [item["name"] for item in listed["skills"]] == ["web-research"]
+    matched = _tool_text(replies[2])
+    assert matched["count"] == 1
+    assert "参考指令" in matched["prompt"]
+    assert _tool_text(replies[3])["count"] == 0
+
+def test_memory_recall_includes_org_scope_by_default(tmp_path: Path) -> None:
+    replies = _call(
+        tmp_path / "mcp.db",
+        [
+            {"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {}},
+            _tool_payload(2, "runtime_memory_remember", {"key": "团队", "value": "平台组", "scope": "org", "user_id": "alice"}),
+            _tool_payload(3, "runtime_memory_recall", {"user_id": "alice"}),
+            _tool_payload(4, "runtime_memory_recall", {"user_id": "bob"}),
+        ],
+    )
+    alice = _tool_text(replies[2])
+    assert alice["count"] == 1 and alice["facts"][0]["scope"] == "org"
+    assert _tool_text(replies[3])["count"] == 0

@@ -192,11 +192,12 @@ Windows 上更推荐 Podman：Restate 与 endpoint 跑在同一个 pod 里，一
 ## 接入 DSH / MCP（可选）
 
 本项目自带一个 stdio MCP server，可以直接被 DeepSeek Harness、Claude Desktop 等
-宿主当作工具集使用，暴露 `runtime_run / submit / execute / inspect / approve /
-verify / events` 七个工具：
+宿主当作工具集使用，共暴露 12 个工具：`runtime_run`、`runtime_submit`、
+`runtime_execute`、`runtime_inspect`、`runtime_approve`、`runtime_verify`、
+`runtime_events`，以及记忆与技能的 `runtime_memory_*`、`runtime_skills_*` 五个工具：
 
 ```bash
-python -m agent_runtime.mcp_server --db sqlite:///./.data/mcp.db
+python -m agent_runtime.mcp_server --db ./.data/mcp.db
 ```
 
 在 DSH 的 profile patch 里插入 `@deepseek-ai/dsh-mcp-client` 一行即可接入；Windows

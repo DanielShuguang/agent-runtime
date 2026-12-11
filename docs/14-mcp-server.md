@@ -22,7 +22,7 @@ python -m agent_runtime.mcp_server --db ... --users-file .data/users.json
 安装后也可以直接用入口点：
 
 ```bash
-agent-runtime-mcp --db sqlite:///./.data/mcp.db
+agent-runtime-mcp --db ./.data/mcp.db
 ```
 
 ## 工具清单
@@ -36,9 +36,21 @@ agent-runtime-mcp --db sqlite:///./.data/mcp.db
 | `runtime_approve` | 批准/拒绝并立即恢复执行 | `run_id`、`step_id`、`decision`、`note` |
 | `runtime_verify` | 校验审计哈希链 | `run_id` |
 | `runtime_events` | 查看审计事件（默认最后 20 条） | `run_id`、`limit` |
+| `runtime_memory_remember` | 写入长期记忆（同 key 覆盖） | `key`、`value`、`scope`、`tags`、`confidence` |
+| `runtime_memory_recall` | 召回长期记忆，可按关键词过滤 | `query`、`limit`、`scope` |
+| `runtime_memory_forget` | 删除一条记忆 | `key` |
+| `runtime_skills_list` | 列出已加载技能 | 无 |
+| `runtime_skills_match` | 按任务匹配技能并返回提示词片段 | `task`、`limit`（1–10） |
 
 `runtime_run(approval=true)` 会让"发送邮件"步骤进入审批；随后用
 `runtime_inspect` 取 `pending_approval`，再调 `runtime_approve`。
+
+记忆与技能默认按 MCP 启动用户隔离（`scope` 只是事实分类，不改变隔离边界）：
+未配置 `ARV_MCP_USERS` 时使用
+`user_id`/`org_id` 参数（缺省 `dsh-user`/`default`）；配置后必须传 `token`，
+身份以注册表为准，忽略传入的 `user_id`。技能目录默认 `./skills`，可用
+`--skills` 或 `ARV_MCP_SKILLS` 指向别处；目录不存在时 `runtime_skills_list`
+返回空列表并附提示，不报错。
 
 ## 在 DeepSeek Harness 中配置
 

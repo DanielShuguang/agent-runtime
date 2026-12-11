@@ -52,3 +52,24 @@
 
 - `pytest -q -o addopts=""`：228 passed
 - `ruff check src tests scripts`：All checks passed
+
+## 第二轮：记忆与技能工具
+
+在原有 7 个工具之外新增 5 个工具：`runtime_memory_remember`、`runtime_memory_recall`、
+`runtime_memory_forget`、`runtime_skills_list`、`runtime_skills_match`。
+
+| 场景 | 调用 | 结果 |
+|---|---|---|
+| 写入记忆 | remember `常用语言=Python`（dsh-user） | ok |
+| 召回记忆 | recall `query=语言` | 1 条，tags `[偏好]` |
+| 跨用户隔离 | recall（alice） | 0 条 |
+| 删除记忆 | forget `常用语言` | ok；再召回 0 条 |
+| 技能清单 | skills_list | 1 个技能 `web-research` |
+| 技能匹配 | skills_match `帮我调研 Restate` | 1 个命中，返回带“参考指令”声明的提示词 |
+| 无命中 | skills_match `写一段代码` | 0 个 |
+
+修复/加固：召回默认覆盖全部 scope（`scope` 只作分类，不改变按用户隔离）；
+`scope` 非法、`confidence` 越界、`tags` 类型错误均返回中文参数错误；
+技能目录不存在时返回空列表与提示，而不是报错。
+
+回归：`pytest -q -o addopts=""` → **232 passed**；`ruff check src tests scripts` 全绿。

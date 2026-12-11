@@ -34,8 +34,10 @@ from pathlib import Path
 from typing import Any
 
 from .audit.db import Database
+from .memory.store import Fact, SqliteMemoryStore
 from .runtime.local import LocalRuntime, RuntimeOptions
 from .runtime.planner import ScriptedPlanner
+from .runtime.skills import SkillError, SkillLibrary, default_skills_dir, load_skill_dir
 from .tools.builtin import BUILTIN_TOOLS
 from .tools.gateway import Gateway, ToolSpec
 from .tools.permissions import Role, User, UserRegistry
@@ -133,6 +135,77 @@ TOOLS: list[dict[str, Any]] = [
                 "limit": {"type": "integer", "description": "1-200，默认 20"},
             },
             "required": ["run_id"],
+        },
+    },
+    {
+        "name": "runtime_memory_remember",
+        "description": "写入一条长期记忆事实（按用户隔离，同 key 覆盖）。",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "key": {"type": "string", "description": "事实的键，例如「常用语言」"},
+                "value": {"type": "string", "description": "事实内容"},
+                "scope": {"type": "string", "description": "user（默认）或 org"},
+                "tags": {
+                    "type": "array",
+                    "items": {"type": "string"},
+                    "description": "可选标签，便于召回",
+                },
+                "confidence": {
+                    "type": "number",
+                    "description": "0-1 的置信度，默认 1.0",
+                },
+                "user_id": {"type": "string"},
+                "org_id": {"type": "string"},
+                "token": {"type": "string", "description": "配置了 users 文件时必填"},
+            },
+            "required": ["key", "value"],
+        },
+    },
+    {
+        "name": "runtime_memory_recall",
+        "description": "召回当前用户的长期记忆；query 非空时按键/值模糊匹配。",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "query": {"type": "string", "description": "可选的检索词"},
+                "limit": {"type": "integer", "description": "1-200，默认 20"},
+                "scope": {"type": "string", "description": "可选，按 user/org 过滤"},
+                "user_id": {"type": "string"},
+                "org_id": {"type": "string"},
+                "token": {"type": "string", "description": "配置了 users 文件时必填"},
+            },
+        },
+    },
+    {
+        "name": "runtime_memory_forget",
+        "description": "删除一条记忆事实；不存在时视为成功。",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "key": {"type": "string"},
+                "user_id": {"type": "string"},
+                "org_id": {"type": "string"},
+                "token": {"type": "string", "description": "配置了 users 文件时必填"},
+            },
+            "required": ["key"],
+        },
+    },
+    {
+        "name": "runtime_skills_list",
+        "description": "列出已加载的技能包（名称与描述）。",
+        "inputSchema": {"type": "object", "properties": {}},
+    },
+    {
+        "name": "runtime_skills_match",
+        "description": "按任务文本匹配技能包，返回命中的技能与可直接使用的提示词片段。",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "task": {"type": "string", "description": "任务描述"},
+                "limit": {"type": "integer", "description": "1-10，默认 3"},
+            },
+            "required": ["task"],
         },
     },
 ]
@@ -281,7 +354,68 @@ def _truncate(value: Any, limit: int = 600) -> Any:
     return text[:limit] + "...(截断)"
 
 
-async def _dispatch(name: str, args: dict[str, Any], db_path: Path, users_file: str | None) -> dict[str, Any]:
+def _memory_identity(args: dict[str, Any], users_file: str | None) -> tuple[str, str]:
+    """记忆工具的租户身份：配置用户文件时以 token 为准，否则用参数或开发默认值。"""
+    path = users_file or os.environ.get("ARV_MCP_USERS") or None
+    if path:
+        registry = UserRegistry.load(path)
+        token = str(args.get("token") or "").strip()
+        user = registry.authenticate(token) if token else None
+        if user is None:
+            raise ToolInputError("token 无效或缺失（当前配置了用户文件）")
+        return user.id, user.org_id
+    return str(args.get("user_id") or "dsh-user"), str(args.get("org_id") or "default")
+
+
+def _memory_tags(raw: Any) -> tuple[str, ...]:
+    if raw is None:
+        return ()
+    values: list[Any]
+    if isinstance(raw, str):
+        values = [item for item in raw.replace("，", ",").split(",") if item.strip()]
+    elif isinstance(raw, (list, tuple)):
+        values = list(raw)
+    else:
+        raise ToolInputError("tags 必须是字符串数组或逗号分隔字符串")
+    return tuple(str(item).strip() for item in values if str(item).strip())
+
+
+def _memory_scope(args: dict[str, Any], *, default: str | None = "user") -> str | None:
+    raw = args.get("scope")
+    if raw is None or not str(raw).strip():
+        return default
+    scope = str(raw).strip()
+    if scope not in {"user", "org"}:
+        raise ToolInputError("scope 只能是 user 或 org")
+    return scope
+
+
+def _open_memory(db_path: Path) -> tuple[Database, SqliteMemoryStore]:
+    db = Database(f"sqlite:///{db_path}")
+    return db, SqliteMemoryStore(db)
+
+
+def _skills_library(skills_dir: Path) -> SkillLibrary:
+    if not skills_dir.exists():
+        return SkillLibrary({})
+    try:
+        return SkillLibrary(load_skill_dir(skills_dir))
+    except SkillError as exc:
+        raise ToolInputError(f"技能目录加载失败：{exc}") from exc
+
+
+async def _dispatch(
+    name: str,
+    args: dict[str, Any],
+    db_path: Path,
+    users_file: str | None,
+    skills_dir: Path,
+) -> dict[str, Any]:
+    if name.startswith("runtime_memory_"):
+        return _dispatch_memory(name, args, db_path, users_file)
+    if name.startswith("runtime_skills_"):
+        return _dispatch_skills(name, args, skills_dir)
+
     approval = bool(args.get("approval", False))
     runtime = _open_runtime(db_path, approval=approval, users_file=users_file)
     try:
@@ -360,6 +494,95 @@ async def _dispatch(name: str, args: dict[str, Any], db_path: Path, users_file: 
     raise ToolInputError(f"未知工具：{name}")
 
 
+def _dispatch_memory(
+    name: str, args: dict[str, Any], db_path: Path, users_file: str | None
+) -> dict[str, Any]:
+    user_id, org_id = _memory_identity(args, users_file)
+    scope = _memory_scope(args)
+    db, store = _open_memory(db_path)
+    try:
+        if name == "runtime_memory_remember":
+            key = str(args.get("key") or "").strip()
+            value = str(args.get("value") or "")
+            if not key:
+                raise ToolInputError("key 不能为空")
+            if not value.strip():
+                raise ToolInputError("value 不能为空")
+            try:
+                confidence = float(args.get("confidence", 1.0))
+            except (TypeError, ValueError) as exc:
+                raise ToolInputError("confidence 必须是 0 到 1 之间的数字") from exc
+            if not 0.0 <= confidence <= 1.0:
+                raise ToolInputError("confidence 必须在 0 到 1 之间")
+            store.remember(
+                org_id,
+                user_id,
+                Fact(
+                    key=key,
+                    value=value,
+                    scope=scope,
+                    confidence=confidence,
+                    tags=_memory_tags(args.get("tags")),
+                ),
+            )
+            return {"ok": True, "org_id": org_id, "user_id": user_id, "key": key, "scope": scope}
+
+        if name == "runtime_memory_recall":
+            limit = _int_arg(args, "limit", default=20, low=1, high=200)
+            query = str(args.get("query") or "").strip() or None
+            recall_scope = _memory_scope(args, default=None)
+            facts = store.recall(org_id, user_id, limit=limit, scope=recall_scope, query=query)
+            return {
+                "org_id": org_id,
+                "user_id": user_id,
+                "count": len(facts),
+                "facts": [fact.as_dict() for fact in facts],
+            }
+
+        if name == "runtime_memory_forget":
+            key = str(args.get("key") or "").strip()
+            if not key:
+                raise ToolInputError("key 不能为空")
+            store.forget(org_id, user_id, key)
+            return {"ok": True, "org_id": org_id, "user_id": user_id, "key": key}
+    finally:
+        db.close()
+    raise ToolInputError(f"未知工具：{name}")
+
+
+def _dispatch_skills(name: str, args: dict[str, Any], skills_dir: Path) -> dict[str, Any]:
+    library = _skills_library(skills_dir)
+    if name == "runtime_skills_list":
+        payload: dict[str, Any] = {
+            "skills": [
+                {"name": name, "description": skill.description}
+                for name in library.names()
+                if (skill := library.get(name)) is not None
+            ],
+            "path": str(skills_dir),
+        }
+        if not skills_dir.exists():
+            payload["hint"] = "技能目录不存在；请创建 skills/ 目录，或设置 ARV_MCP_SKILLS 指向技能包目录。"
+        return payload
+
+    if name == "runtime_skills_match":
+        task = str(args.get("task") or "").strip()
+        if not task:
+            raise ToolInputError("task 不能为空")
+        limit = _int_arg(args, "limit", default=3, low=1, high=10)
+        matches = library.match(task, limit=limit)
+        return {
+            "task": task,
+            "count": len(matches),
+            "skills": [
+                {"name": skill.name, "description": skill.description} for skill in matches
+            ],
+            "prompt": library.prompt_block(task, limit=limit),
+            "path": str(skills_dir),
+        }
+    raise ToolInputError(f"未知工具：{name}")
+
+
 def _require_run_id(args: dict[str, Any]) -> str:
     run_id = str(args.get("run_id") or "").strip()
     if not run_id:
@@ -376,7 +599,12 @@ def _reply(request_id: Any, *, result: Any = None, error: dict[str, Any] | None 
     return message
 
 
-def handle(request: dict[str, Any], db_path: Path, users_file: str | None) -> dict[str, Any] | None:
+def handle(
+    request: dict[str, Any],
+    db_path: Path,
+    users_file: str | None,
+    skills_dir: Path,
+) -> dict[str, Any] | None:
     """处理一条 JSON-RPC 请求；通知返回 None。"""
     method = request.get("method")
     request_id = request.get("id")
@@ -413,7 +641,7 @@ def handle(request: dict[str, Any], db_path: Path, users_file: str | None) -> di
                 error={"code": -32602, "message": "arguments 必须是对象"},
             )
         try:
-            result = asyncio.run(_dispatch(name, arguments, db_path, users_file))
+            result = asyncio.run(_dispatch(name, arguments, db_path, users_file, skills_dir))
         except ToolInputError as exc:
             return _reply(request_id, result=_tool_error(str(exc)))
         except KeyError as exc:
@@ -446,13 +674,17 @@ def _tool_error(message: str) -> dict[str, Any]:
     return {"content": [{"type": "text", "text": message}], "isError": True}
 
 
-def serve(*, db_path: Path, users_file: str | None) -> int:
+def serve(*, db_path: Path, users_file: str | None, skills_dir: Path) -> int:
     for stream in (sys.stdin, sys.stdout):
         try:
             stream.reconfigure(encoding="utf-8")  # type: ignore[union-attr]
         except (AttributeError, ValueError):
             pass
-    print(f"[mcp] {SERVER_NAME} 已启动，审计库 {db_path}", file=sys.stderr, flush=True)
+    print(
+        f"[mcp] {SERVER_NAME} 已启动，审计库 {db_path}，技能目录 {skills_dir}",
+        file=sys.stderr,
+        flush=True,
+    )
     for line in sys.stdin:
         line = line.strip()
         if not line:
@@ -464,7 +696,7 @@ def serve(*, db_path: Path, users_file: str | None) -> int:
             continue
         if not isinstance(request, dict):
             continue
-        response = handle(request, db_path, users_file)
+        response = handle(request, db_path, users_file, skills_dir)
         if response is not None:
             sys.stdout.write(json.dumps(response, ensure_ascii=False, default=str) + "\n")
             sys.stdout.flush()
@@ -479,8 +711,17 @@ def main(argv: list[str] | None = None) -> int:
         default=os.environ.get("ARV_MCP_USERS") or None,
         help="用户文件；配置后所有调用都需要 token",
     )
+    parser.add_argument(
+        "--skills",
+        default=os.environ.get("ARV_MCP_SKILLS") or str(default_skills_dir()),
+        help="技能包目录；不存在时 skills 工具返回空列表",
+    )
     args = parser.parse_args(argv)
-    return serve(db_path=Path(args.db), users_file=args.users_file)
+    return serve(
+        db_path=Path(args.db),
+        users_file=args.users_file,
+        skills_dir=Path(args.skills),
+    )
 
 
 if __name__ == "__main__":
