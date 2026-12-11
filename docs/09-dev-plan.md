@@ -129,7 +129,7 @@ class UserRegistry:
 | R11 | 真实模型接入（配置模板 + 标准库客户端 + `llm-check`） | 已完成并提交 | `config/llm.example.toml`、`src/agent_runtime/llm.py`、`tests/test_llm.py`（7 项） |
 | R12 | MCP Server（stdio，七个工具）与 DSH 接入 | 已完成 | `src/agent_runtime/mcp_server.py`、`tests/test_mcp_server.py`（5 项）、`docs/14-mcp-server.md` |
 
-当前全量：227 个测试通过，`ruff check src tests scripts` 全绿（2026-12-11，含跨平台配置用例）。
+当前全量：228 个测试通过，`ruff check src tests scripts` 全绿（2026-12-11，含跨平台配置用例）。
 Restate 已补真实端到端、kill -9、审批、30 分钟长跑与长任务中途崩溃；真实模型只剩
 “填入密钥后跑一次 `llm-check`/`plan --llm-config`”这一步，多 worker 仍明确不在范围，
 见 `docs/11-acceptance.md` 末表。

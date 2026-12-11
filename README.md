@@ -226,7 +226,7 @@ bash scripts/dev.sh          # ruff + 全量 pytest
 .venv/bin/python -m pytest -o addopts="" -q
 ```
 
-当前基线：**227 项测试**、ruff 全绿；含真实子进程崩溃、并发账本、SSRF/头注入、
+当前基线：**228 项测试**、ruff 全绿；含真实子进程崩溃、并发账本、SSRF/头注入、
 MCP 环境隔离等回归用例。
 
 ## 已知边界

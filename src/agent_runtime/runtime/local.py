@@ -119,6 +119,13 @@ class LocalRuntime:
             raise ValueError("任务描述不能为空")
         if run_id is None:
             run_id = f"run_{uuid.uuid4().hex[:12]}"
+        else:
+            existing = self.ledger.state(run_id)
+            if existing.event_count:
+                # 重试同一任务保持幂等；同一 run_id 换任务必须报错，不能静默丢弃。
+                if existing.task == task:
+                    return run_id
+                raise ValueError(f"run_id 已存在且任务内容不同：{run_id}")
         user = self._authenticate(user_id, org_id)
         # 计划还没生成，先按 1 步预检信封；生成计划后再按真实步数校验一次。
         self.config.envelope.check_run(steps=1, user_id=user.id, org_id=user.org_id)

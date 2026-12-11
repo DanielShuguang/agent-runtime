@@ -3,7 +3,7 @@
 - 时间：2026-12-11
 - 环境：Windows 11，DSH 通过 stdio MCP 连接 `agent-runtime-mcp`
 - 审计库：`.data/mcp-dsh.db`（DSH 连接）；`.data/auth.db` + `.data/users.json`（令牌模式）
-- 结论：7 个 MCP 工具与审批、鉴权、跨进程恢复路径可用；发现并修复 6 个问题
+- 结论：7 个 MCP 工具与审批、鉴权、跨进程恢复路径可用；发现并修复 7 个问题
 
 ## 测试矩阵
 
@@ -15,6 +15,7 @@
 | 审批拒绝 | 同上，decision=rejected | cancelled，s4 failed，15 事件，`run_11cafd30c440` |
 | 跨进程恢复 | DSH 中 waiting，另起 CLI 进程 `approve` | completed(19)，重放 s1–s3 未重复调用工具，`run_59899b3448de` |
 | 幂等执行 | 对 completed 的 run 再次 `runtime_execute` | 仍 completed、17 事件，未新增事件 |
+| 重复 run_id | 同一 run_id 换任务提交；同任务重试 | 换任务报 `run_id 已存在且任务内容不同`；同任务返回原 run_id（幂等） |
 | 未知 run | inspect / verify / events / execute | 均返回 `run 不存在：...`（修复前 inspect 伪造 queued、verify 返回 ok=true） |
 | 非法参数 | decision=maybe、limit=0、空 task、缺 run_id | 均返回中文参数错误 |
 | 令牌鉴权 | 无 token / 错误 token | `token 无效或缺失`；有效 token 运行时 user_id 取注册表身份 `user_6410bd` |
@@ -36,7 +37,9 @@
    修复：ValueError/PermissionError 只返回中文原因，未知异常保留类名并打印堆栈到 stderr。
 5. **审批后才发现无权调用**：viewer 发起含 `send_email` 的任务，批准后才因权限失败，审批人误以为批准会生效。
    修复：`_denied_steps()` 在审批之前按角色校验计划中的工具，提前落 `step.failed` + `run.failed`，原因明确。
-6. **测试覆盖缺口**：补充未知 run、limit 校验、非等待状态审批、viewer 提前失败等用例（`tests/test_mcp_server.py`、`tests/test_runtime.py`）。
+6. **重复 run_id 静默丢弃任务**：`submit(run_id=已存在)` 直接复用旧 run，第二次任务被丢掉。
+   修复：同一 run_id 仅在任务内容相同时幂等返回，换任务报 `run_id 已存在且任务内容不同`。
+7. **测试覆盖缺口**：补充未知 run、limit 校验、非等待状态审批、viewer 提前失败等用例（`tests/test_mcp_server.py`、`tests/test_runtime.py`）。
 
 ## 已知边界
 
@@ -46,5 +49,5 @@
 
 ## 回归结果
 
-- `pytest -q -o addopts=""`：227 passed
+- `pytest -q -o addopts=""`：228 passed
 - `ruff check src tests scripts`：All checks passed

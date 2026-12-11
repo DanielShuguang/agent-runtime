@@ -257,6 +257,36 @@ def test_approve_non_waiting_run_returns_clean_message(tmp_path: Path) -> None:
     assert "ValueError" not in text
 
 
+def test_duplicate_run_id_is_rejected(tmp_path: Path) -> None:
+    """显式 run_id 重复时必须报错，不能静默把第二次任务丢掉。"""
+    replies = _call(
+        tmp_path / "mcp.db",
+        [
+            {
+                "jsonrpc": "2.0",
+                "id": 1,
+                "method": "tools/call",
+                "params": {
+                    "name": "runtime_submit",
+                    "arguments": {"task": "第一次", "run_id": "same-run"},
+                },
+            },
+            {
+                "jsonrpc": "2.0",
+                "id": 2,
+                "method": "tools/call",
+                "params": {
+                    "name": "runtime_submit",
+                    "arguments": {"task": "第二次", "run_id": "same-run"},
+                },
+            },
+        ],
+    )
+    result = replies[1]["result"]
+    assert result["isError"] is True
+    assert "已存在" in result["content"][0]["text"]
+
+
 @pytest.mark.parametrize("method", ["unknown/method"])
 def test_unknown_method_returns_jsonrpc_error(tmp_path: Path, method: str) -> None:
     replies = _call(
