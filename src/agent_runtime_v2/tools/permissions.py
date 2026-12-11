@@ -91,8 +91,12 @@ class UserRegistry:
         plain = token or "arv2_" + secrets.token_urlsafe(24)
         if len(plain) < 8:
             raise ValueError("令牌长度至少 8 个字符")
+        token_digest = hash_token(plain)
+        if token_digest in self._token_hashes.values():
+            # 两个用户共用令牌会让 authenticate 返回第一个命中者，等于身份混淆。
+            raise ValueError("令牌已被其他用户使用，请换一个")
         self._users[user.id] = user
-        self._token_hashes[user.id] = hash_token(plain)
+        self._token_hashes[user.id] = token_digest
         self._extra_tools[user.id] = frozenset(extra_tools)
         self._denied_tools[user.id] = frozenset(denied_tools)
         return plain

@@ -47,8 +47,14 @@ def _err(message: str) -> None:
     print(f"错误：{message}", file=sys.stderr)
 
 
-def _db_url(value: str) -> str:
-    """把 ``--db`` 的路径或 URL 统一成 Database 能吃的 URL。"""
+def _db_url(value: str | None) -> str:
+    """解析 ``--db``：显式参数 > ``ARV2_DATABASE_URL`` > 默认库。
+
+    注意不能把默认库写进 argparse 的 ``default``——那会让环境变量永远被默认值覆盖，
+    出现 doctor 显示 A 库、run 写 B 库的错位。
+    """
+    if value is None:
+        value = os.environ.get("ARV2_DATABASE_URL") or DEFAULT_DB
     if value.startswith("sqlite:") or "://" in value:
         return value
     return f"sqlite:///{value}"
@@ -344,9 +350,16 @@ def cmd_run(args: argparse.Namespace) -> int:
         return 0
     if status == "waiting_approval":
         pending = state.pending_approval or "<step>"
+        # 提示要能直接复制执行：非默认用户文件、数据库都要带上，否则照抄会读错库/用户。
+        hint = (
+            f"arv2 approve {summary['run_id']} {pending} --approve --token <token>"
+            f" --db {_db_url(args.db)}"
+        )
+        users_file = args.users_file or os.environ.get("ARV2_USERS_FILE")
+        if users_file:
+            hint += f" --users-file {users_file}"
         print(
-            f"提示：运行 {summary['run_id']} 等待审批，请执行："
-            f"arv2 approve {summary['run_id']} {pending} --approve --token <token> --db {args.db}",
+            f"提示：运行 {summary['run_id']} 等待审批，请执行：{hint}",
             file=sys.stderr,
         )
     return 2
@@ -509,7 +522,7 @@ def build_parser() -> argparse.ArgumentParser:
     )
     useradd.add_argument("--org", default="default", help="组织 id（默认 default）")
     useradd.add_argument("--user-id", default=None, help="用户 id（默认自动生成 user_xxxxxx）")
-    useradd.add_argument("--db", default=DEFAULT_DB, help="审计数据库路径或 URL")
+    useradd.add_argument("--db", default=None, help="审计数据库路径或 URL（默认 ARV2_DATABASE_URL 或 .data/audit.db）")
     useradd.add_argument(
         "--users-file",
         default=None,
@@ -522,7 +535,7 @@ def build_parser() -> argparse.ArgumentParser:
     run.add_argument("--token", required=True, help="useradd 输出的明文令牌")
     run.add_argument("--user-id", default=None, help="校验令牌所属用户（可选）")
     run.add_argument("--org", default=None, help="校验组织归属（可选）")
-    run.add_argument("--db", default=DEFAULT_DB, help="审计数据库路径或 URL")
+    run.add_argument("--db", default=None, help="审计数据库路径或 URL（默认 ARV2_DATABASE_URL 或 .data/audit.db）")
     run.add_argument(
         "--users-file",
         default=None,
@@ -550,7 +563,7 @@ def build_parser() -> argparse.ArgumentParser:
     )
     approve.add_argument("--token", required=True, help="审批人的明文令牌")
     approve.add_argument("--note", default="", help="审批备注")
-    approve.add_argument("--db", default=DEFAULT_DB, help="审计数据库路径或 URL")
+    approve.add_argument("--db", default=None, help="审计数据库路径或 URL（默认 ARV2_DATABASE_URL 或 .data/audit.db）")
     approve.add_argument(
         "--users-file",
         default=None,
@@ -561,7 +574,7 @@ def build_parser() -> argparse.ArgumentParser:
     inspect = sub.add_parser("inspect", help="查看运行状态与事件")
     inspect.add_argument("run_id", help="运行 id")
     inspect.add_argument("--events", action="store_true", help="逐行打印事件：seq type actor")
-    inspect.add_argument("--db", default=DEFAULT_DB, help="审计数据库路径或 URL")
+    inspect.add_argument("--db", default=None, help="审计数据库路径或 URL（默认 ARV2_DATABASE_URL 或 .data/audit.db）")
     inspect.add_argument(
         "--users-file",
         default=None,
@@ -571,7 +584,7 @@ def build_parser() -> argparse.ArgumentParser:
 
     verify = sub.add_parser("verify", help="校验哈希链完整性")
     verify.add_argument("run_id", help="运行 id")
-    verify.add_argument("--db", default=DEFAULT_DB, help="审计数据库路径或 URL")
+    verify.add_argument("--db", default=None, help="审计数据库路径或 URL（默认 ARV2_DATABASE_URL 或 .data/audit.db）")
     verify.set_defaults(func=cmd_verify)
 
     bench = sub.add_parser("bench", help="离线跑内置数据集并输出评测报告")

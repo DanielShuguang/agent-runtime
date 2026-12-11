@@ -115,10 +115,12 @@ async def _run_sample(
         try:
             result = await adapter.run(task)
         except Exception as exc:  # noqa: BLE001 - 评测必须把任何失败变成可统计的样本
+            # harness 根本没跑起来：不能把默认值 True 当成"审计完整"。
             result = RunResult(
                 task_id=task.task_id,
                 ok=False,
                 error=f"{type(exc).__name__}: {exc}",
+                audit_complete=False,
             )
 
     row: dict[str, Any] = {
@@ -131,7 +133,13 @@ async def _run_sample(
     # 以任务自己的 id 为准，避免适配器返回的 task_id 串行。
     row["task_id"] = task.task_id
     if scorer is not None:
-        row["score"] = float(scorer(_task_dict(task), dict(result.final_output)))
+        try:
+            row["score"] = float(scorer(_task_dict(task), dict(result.final_output)))
+        except Exception as exc:  # noqa: BLE001 - 打分器异常同样不能终止整轮评测
+            # 打分失败按 0 分计入，同时保留原因供排查；否则一个 judge 超时会让
+            # 整个对照矩阵无结果（见 tests/test_eval.py 的 scorer 异常用例）。
+            row["score"] = 0.0
+            row["scorer_error"] = f"{type(exc).__name__}: {exc}"
     return row
 
 
@@ -194,18 +202,18 @@ def summarize(rows: Sequence[Mapping[str, Any]], *, by: str = "adapter") -> list
         group = groups[key]
         n = len(group)
         ok_count = sum(1 for row in group if bool(row.get("ok", False)))
-        resumed = [row for row in group if int(row.get("resume_count", 0)) > 0]
-        if resumed:
+        # 口径优先级：适配器显式报告的 recovery_success > "恢复过且最终成功"的推断。
+        # 显式字段是唯一能区分"恢复失败但任务最终成功"的信息，不能被 ok 覆盖。
+        measured = [row for row in group if row.get("recovery_success") is not None]
+        if measured:
             recovery: float | None = (
-                sum(1 for row in resumed if bool(row.get("ok", False))) / len(resumed)
+                sum(1 for row in measured if bool(row["recovery_success"])) / len(measured)
             )
         else:
-            # 没有恢复样本时看适配器是否显式报告了恢复结果；都没有就标"未测量"，
-            # 不能把"没测过"写成 0%，那会系统性低估。
-            measured = [row for row in group if row.get("recovery_success") is not None]
+            resumed = [row for row in group if int(row.get("resume_count", 0)) > 0]
             recovery = (
-                sum(1 for row in measured if bool(row["recovery_success"])) / len(measured)
-                if measured
+                sum(1 for row in resumed if bool(row.get("ok", False))) / len(resumed)
+                if resumed
                 else None
             )
         record: dict[str, Any] = {"adapter": key[0]}

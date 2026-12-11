@@ -132,6 +132,9 @@ class LocalDurableContext:
         把 24 小时的审批继续延长 24 小时）。超时后抛 ``TimeoutError``，由调用方决定
         是否把它解释成"默认拒绝"。
         """
+        # 先看 journal：信号一旦被消费，payload 必须还能被重放拿到。
+        if self.journal.has(self.run_id, f"promise_payload:{name}"):
+            return self.journal.get(self.run_id, f"promise_payload:{name}")
         payload = self._consume_signal(name)
         if payload is not None:
             return payload
@@ -148,17 +151,45 @@ class LocalDurableContext:
         raise Suspended(name)
 
     def _consume_signal(self, name: str) -> Any | None:
-        rows = self.db.query(
-            "SELECT rowid AS rid, payload FROM signals"
-            " WHERE run_id = ? AND name = ? AND consumed_at IS NULL"
-            " ORDER BY created_at LIMIT 1",
-            (self.run_id, name),
-        )
-        if not rows:
-            return None
+        """原子地消费一个信号，并把 payload 持久化到 journal。
+
+        - ``UPDATE ... WHERE consumed_at IS NULL`` + 检查 ``rowcount``：避免两个
+          worker 同时读到同一行、各自当"获批"，从而重复执行后续副作用；
+        - 消费与 journal 写入在**同一个事务**里：如果只消费不记账，进程在
+          ``approval.resolved`` 落账前崩溃，人工批准会被永久丢掉，最终被当成超时拒绝。
+        """
         with self.db.tx() as cur:
+            rows = cur.execute(
+                "SELECT rowid AS rid, payload FROM signals"
+                " WHERE run_id = ? AND name = ? AND consumed_at IS NULL"
+                " ORDER BY created_at LIMIT 1",
+                (self.run_id, name),
+            ).fetchall()
+            if not rows:
+                return None
+            row = rows[0]
             cur.execute(
-                "UPDATE signals SET consumed_at = ? WHERE rowid = ?",
-                (time.time(), rows[0]["rid"]),
+                "UPDATE signals SET consumed_at = ?"
+                " WHERE rowid = ? AND consumed_at IS NULL",
+                (time.time(), row["rid"]),
             )
-        return json.loads(rows[0]["payload"])
+            if cur.rowcount != 1:
+                # 竞争者已经先消费；本次当作"没有拿到信号"，等重放从 journal 取。
+                return None
+            payload = json.loads(row["payload"])
+            max_row = cur.execute(
+                "SELECT coalesce(max(seq), 0) AS m FROM journal WHERE run_id = ?",
+                (self.run_id,),
+            ).fetchone()
+            cur.execute(
+                "INSERT OR IGNORE INTO journal (run_id, step_key, seq, result, created_at)"
+                " VALUES (?, ?, ?, ?, ?)",
+                (
+                    self.run_id,
+                    f"promise_payload:{name}",
+                    int(max_row["m"]) + 1,
+                    json.dumps(payload, ensure_ascii=False, sort_keys=True, default=str),
+                    time.time(),
+                ),
+            )
+        return payload

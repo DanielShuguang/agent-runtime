@@ -84,9 +84,9 @@ def test_tool_result_without_intent_is_rejected() -> None:
     ledger = InMemoryLedger()
     _created(ledger)
     _planned(ledger)
-    ledger.append(RUN, EventType.TOOL_RESULT, {"step_id": "s1", "call_key": "call_x", "result": {}})
     with pytest.raises(InvariantError, match="I4"):
-        ledger.state(RUN)
+        ledger.append(RUN, EventType.TOOL_RESULT, {"step_id": "s1", "call_key": "call_x", "result": {}})
+    assert len(ledger.read(RUN)) == 2
 
 
 def test_duplicate_result_is_rejected() -> None:
@@ -97,9 +97,10 @@ def test_duplicate_result_is_rejected() -> None:
     key = "call_dup"
     ledger.append(RUN, EventType.TOOL_INTENT, {"step_id": "s1", "call_key": key, "tool": "web_search"})
     ledger.append(RUN, EventType.TOOL_RESULT, {"step_id": "s1", "call_key": key, "result": {}})
-    ledger.append(RUN, EventType.TOOL_RESULT, {"step_id": "s1", "call_key": key, "result": {}})
     with pytest.raises(InvariantError, match="I5"):
-        ledger.state(RUN)
+        ledger.append(RUN, EventType.TOOL_RESULT, {"step_id": "s1", "call_key": key, "result": {}})
+    assert len(ledger.read(RUN)) == 4
+    assert ledger.state(RUN).results[key]["result"] == {}
 
 
 def test_approval_resolved_requires_request() -> None:
@@ -107,9 +108,9 @@ def test_approval_resolved_requires_request() -> None:
     ledger = InMemoryLedger()
     _created(ledger)
     _planned(ledger, approval=True)
-    ledger.append(RUN, EventType.APPROVAL_RESOLVED, {"step_id": "s4", "decision": "approved", "by": "alice"})
     with pytest.raises(InvariantError, match="I7"):
-        ledger.state(RUN)
+        ledger.append(RUN, EventType.APPROVAL_RESOLVED, {"step_id": "s4", "decision": "approved", "by": "alice"})
+    assert len(ledger.read(RUN)) == 2
 
 
 def test_approval_happy_path_changes_step_status() -> None:
@@ -145,9 +146,10 @@ def test_fence_must_increase() -> None:
     ledger = InMemoryLedger()
     _created(ledger)
     ledger.append(RUN, EventType.RUN_CLAIMED, {"fence": 2, "owner": "w-b"})
-    ledger.append(RUN, EventType.RUN_CLAIMED, {"fence": 1, "owner": "w-a"})
     with pytest.raises(InvariantError, match="I8"):
-        ledger.state(RUN)
+        ledger.append(RUN, EventType.RUN_CLAIMED, {"fence": 1, "owner": "w-a"})
+    assert len(ledger.read(RUN)) == 2
+    assert ledger.state(RUN).fence == 2
 
 
 # ---- 计划与幂等键 ------------------------------------------------------------

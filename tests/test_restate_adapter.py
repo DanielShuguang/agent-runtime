@@ -505,26 +505,53 @@ def test_crash_replay_does_not_repeat_completed_side_effects(tmp_path: Path) -> 
         db.close()
 
 
-def test_workflow_binding_and_approve_handler() -> None:
+def test_workflow_binding_and_approve_handler(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     assert restate_app.agent_run.handlers["run"].kind == "workflow"
     assert restate_app.agent_run.handlers["approve"].kind == "shared"
     assert restate_app.endpoint is restate_app.app
     assert callable(restate_app.app)
 
+    deps = build_deps(
+        Config(database_url=f"sqlite:///{tmp_path / 'approve.db'}", approval_timeout_s=60),
+        approval=True,
+    )
+    run_id = "run_approve_handler"
+    plan = ScriptedPlanner(with_approval=True).plan("审批 handler")
+    deps.ledger.append(run_id, EventType.RUN_CREATED, {"task": "t", "user_id": "u1", "org_id": "default"})
+    deps.ledger.append(run_id, EventType.RUN_CLAIMED, {"fence": 1, "worker": "test"})
+    deps.ledger.append(
+        run_id,
+        EventType.PLAN_READY,
+        {"plan": [step.as_dict() for step in plan.steps], "model": "scripted", "harness": "test"},
+    )
+    deps.ledger.append(
+        run_id,
+        EventType.APPROVAL_REQUESTED,
+        {"step_id": "s4", "action": "send_email", "risk": "high"},
+    )
+    monkeypatch.setattr(restate_app.agent_run, "_deps", deps, raising=False)
+
     async def scenario() -> FakeContext:
-        fake = FakeContext()
+        fake = FakeContext(key=run_id)
         result = await restate_app.agent_run.approve(
             fake,
-            {"step_id": "s4", "decision": "approved", "by": "alice"},
+            {
+                "run_id": run_id,
+                "step_id": "s4",
+                "decision": "approved",
+                "by": "alice",
+                "org_id": "default",
+            },
         )
         assert result == {"step_id": "s4", "decision": "approved", "signal": "approve:s4"}
         return fake
 
     fake = asyncio.run(scenario())
     assert fake.promise_calls == ["approve:s4"]
-    assert fake.promises_created[0][1].resolved == [
-        {"step_id": "s4", "decision": "approved", "by": "alice"}
-    ]
+    assert fake.promises_created[0][1].resolved[0]["by"] == "alice"
+    deps.ledger.db.close()
 
 
 @pytest.mark.parametrize(

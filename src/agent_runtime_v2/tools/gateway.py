@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import asyncio
 import hashlib
+import inspect
 import json
 from collections.abc import Awaitable, Callable, Mapping
 from dataclasses import dataclass, field
@@ -133,8 +134,16 @@ class Gateway:
                 # 重放命中：**不碰外部世界**，直接复用上次结果。
                 return _mark_deduped(hit.result, deduped=True)
 
+        call_kwargs = dict(args)
+        # 外部工具需要把同一个幂等键发给下游服务，但内置工具不一定声明这个参数；
+        # 只有函数签名里真的有 ``idempotency_key`` 时才传，保持 ToolSpec 向后兼容。
         try:
-            coro = spec.fn(**dict(args))
+            if "idempotency_key" in inspect.signature(spec.fn).parameters:
+                call_kwargs["idempotency_key"] = idempotency_key
+        except (TypeError, ValueError):  # pragma: no cover - 内建函数签名总是可反射
+            pass
+        try:
+            coro = spec.fn(**call_kwargs)
             result = await asyncio.wait_for(coro, timeout=self.timeout_s)
         except TimeoutError as exc:
             raise ToolError(name, idempotency_key, f"超过 {self.timeout_s:g} 秒未返回") from exc

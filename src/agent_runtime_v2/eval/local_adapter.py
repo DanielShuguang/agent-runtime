@@ -18,6 +18,7 @@ import logging
 import shutil
 import tempfile
 import time
+from collections import Counter
 from collections.abc import Mapping
 from pathlib import Path
 from typing import Any
@@ -25,6 +26,7 @@ from typing import Any
 from ..audit.db import Database
 from ..audit.side_effects import SideEffectStore
 from ..config import Config
+from ..domain.events import EventType
 from ..domain.state import STATUS_WAITING_APPROVAL
 from ..runtime.local import LocalRuntime, RuntimeOptions
 from ..runtime.planner import ScriptedPlanner
@@ -37,6 +39,21 @@ from .runner import HarnessAdapter, RunResult, Task
 logger = logging.getLogger(__name__)
 
 OFFLINE_PAGE_TEXT = "这是离线抓取的正文。内容固定，用于评测，不访问网络。"
+
+
+
+def _duplicate_tool_results(events: list[Any]) -> int:
+    """统计同一 call_key 落了多条 tool.result 的次数。
+
+    写入期校验已经会拒绝重复结果；这里保留统计，是为了评测报告能证明
+    "审计链里没有出现重复"，而不是靠适配器硬编码 0。
+    """
+    counts = Counter(
+        str(event.payload.get("call_key") or "")
+        for event in events
+        if event.type == EventType.TOOL_RESULT
+    )
+    return sum(count - 1 for count in counts.values() if count > 1)
 
 
 class LocalHarnessAdapter(HarnessAdapter):
@@ -129,7 +146,7 @@ class LocalHarnessAdapter(HarnessAdapter):
                 steps=len(state.plan or []),
                 tool_calls=state.tool_calls,
                 cost_usd=0.0,
-                duplicate_side_effects=0,
+                duplicate_side_effects=_duplicate_tool_results(runtime.events(run_id)),
                 audit_complete=audit_complete,
                 approval_hops=approval_hops,
                 recovery_success=None,

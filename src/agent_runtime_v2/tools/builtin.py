@@ -13,12 +13,16 @@
 from __future__ import annotations
 
 import hashlib
+import ipaddress
 import json
 import os
 import re
 import smtplib
+import socket
 import urllib.parse
 import urllib.request
+from email.message import EmailMessage
+from email.policy import SMTP as SMTP_POLICY
 from html import unescape as _unescape
 from html.parser import HTMLParser
 from pathlib import Path
@@ -34,6 +38,71 @@ _BROWSER_UA = (
     "(KHTML, like Gecko) Chrome/124.0 Safari/537.36"
 )
 _MAX_PAGE_CHARS = 20_000
+#: 单次抓取最多读入的字节数；防止一个超大页面把内存/评测时间拖垮。
+_MAX_RESPONSE_BYTES = 2_000_000
+#: 允许的端口：标准 Web 端口，以及高位端口（内网服务通常不在这些端口白名单语义内）。
+_ALLOWED_PORTS = frozenset({80, 443})
+
+
+def _is_public_ip(value: str) -> bool:
+    """判断一个 IP 是否属于"公网可路由"范围。
+
+    ``ipaddress`` 的属性覆盖回环、私网、链路本地、保留、组播等；再显式挡掉
+    云厂商元数据地址与 ``0.0.0.0``。
+    """
+    try:
+        ip = ipaddress.ip_address(value)
+    except ValueError:
+        return False
+    if ip.is_loopback or ip.is_private or ip.is_link_local or ip.is_reserved:
+        return False
+    if ip.is_multicast or ip.is_unspecified:
+        return False
+    return str(ip) not in {"169.254.169.254", "100.100.100.200"}
+
+
+def _validate_fetch_url(url: str) -> None:
+    """抓取前的 SSRF 防护：只允许公网 http/https。
+
+    检查字面量 IP 与 DNS 解析结果的**每一个**地址（防 ``127.0.0.1``、``10.x``、
+    ``169.254.169.254`` 以及解析到内网的域名）。DNS 解析失败时放行——真正发起
+    请求也会失败，但这样离线测试与临时 DNS 故障不会被误伤。
+    """
+    parsed = urllib.parse.urlparse(url)
+    if parsed.scheme.lower() not in ("http", "https"):
+        raise ValueError(f"只允许 http/https URL，收到 {parsed.scheme or '<empty>'}")
+    host = (parsed.hostname or "").strip().lower()
+    if not host:
+        raise ValueError("URL 缺少主机名")
+    if host in {"localhost", "localhost.localdomain"} or host.endswith(
+        (".localhost", ".local", ".internal")
+    ):
+        raise ValueError(f"拒绝访问本机/内网地址：{host}")
+    try:
+        port = parsed.port
+    except ValueError as exc:
+        raise ValueError(f"URL 端口不合法：{parsed.port}") from exc
+    if port is not None and port not in _ALLOWED_PORTS and port < 1024:
+        raise ValueError(f"拒绝访问特权端口：{port}")
+    try:
+        candidates = [str(ipaddress.ip_address(host))]
+    except ValueError:
+        try:
+            infos = socket.getaddrinfo(host, port or 443, type=socket.SOCK_STREAM)
+        except OSError:
+            return
+        candidates = sorted({info[4][0] for info in infos})
+    for candidate in candidates:
+        if not _is_public_ip(candidate):
+            raise ValueError(f"拒绝访问内网地址：{host} -> {candidate}")
+
+
+class _SafeRedirectHandler(urllib.request.HTTPRedirectHandler):
+    """逐跳校验重定向目标，避免 302 把公网 URL 带到内网。"""
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):  # type: ignore[no-untyped-def]
+        _validate_fetch_url(newurl)
+        return super().redirect_request(req, fp, code, msg, headers, newurl)
 
 
 def _http_get(
@@ -42,11 +111,25 @@ def _http_get(
     timeout: float = 15.0,
     headers: dict[str, str] | None = None,
 ) -> str:
-    """HTTP GET 并解码为文本。测试通过 monkeypatch 这个函数来离线。"""
-    request = urllib.request.Request(url, headers={"User-Agent": _USER_AGENT, **(headers or {})})
-    with urllib.request.urlopen(request, timeout=timeout) as response:
-        raw = response.read()
+    """HTTP GET 并解码为文本。测试通过 monkeypatch 这个函数来离线。
+
+    真实请求带重定向校验、响应大小上限，并要求服务端返回未经压缩的正文
+    （``Accept-Encoding: identity``），避免把 gzip 字节当文本解码。
+    """
+    request = urllib.request.Request(
+        url,
+        headers={
+            "User-Agent": _USER_AGENT,
+            "Accept-Encoding": "identity",
+            **(headers or {}),
+        },
+    )
+    opener = urllib.request.build_opener(_SafeRedirectHandler)
+    with opener.open(request, timeout=timeout) as response:
+        raw = response.read(_MAX_RESPONSE_BYTES + 1)
         charset = response.headers.get_content_charset() or "utf-8"
+    if len(raw) > _MAX_RESPONSE_BYTES:
+        raw = raw[:_MAX_RESPONSE_BYTES]
     return raw.decode(charset, errors="replace")
 
 
@@ -235,9 +318,7 @@ def _collapse(text: str) -> str:
 
 async def fetch_page(url: str) -> dict[str, Any]:
     """抓取网页并抽正文，返回 ``{"url", "title", "text"}``（正文截断到 2 万字符）。"""
-    scheme = urllib.parse.urlparse(url).scheme.lower()
-    if scheme not in ("http", "https"):
-        raise ValueError(f"只允许 http/https URL，收到 {scheme or '<empty>'}")
+    _validate_fetch_url(url)
     raw = _http_get(url)
     parser = _TextExtractor()
     parser.feed(raw)
@@ -285,34 +366,65 @@ def _outbox_dir() -> Path:
     return Path(os.getenv("ARV2_OUTBOX_DIR", "./.data/outbox"))
 
 
-def _email_external_id(to: str, subject: str, body: str) -> str:
-    """确定性 Message-ID：同一封邮件重复调用得到同一个 id，外部系统据此去重。"""
-    digest = hashlib.sha256(f"{to}|{subject}|{body}".encode()).hexdigest()[:20]
+def _email_external_id(
+    to: str, subject: str, body: str, key: str = ""
+) -> str:
+    """确定性 Message-ID：同一封邮件重复调用得到同一个 id，外部系统据此去重。
+
+    有幂等键时优先用键（键覆盖了 run/步骤/参数摘要）；没有键时用带长度边界的
+    JSON 数组，而不是 ``a|b|c`` 直接拼接——否则 ``("a@b","x|y","z")`` 与
+    ``("a@b|x","y","z")`` 会算出同一个 id。
+    """
+    material = key or json.dumps([to, subject, body], ensure_ascii=False, separators=(",", ":"))
+    digest = hashlib.sha256(material.encode()).hexdigest()[:20]
     return f"mail_{digest}"
 
 
-async def send_email(to: str, body: str, *, subject: str = "Agent 结果") -> dict[str, Any]:
+def _check_header(value: str, name: str) -> str:
+    """拒绝邮件头注入：头字段里不允许 CR/LF。"""
+    if "\r" in value or "\n" in value:
+        raise ValueError(f"{name} 不能包含换行（防邮件头注入）")
+    return value
+
+
+async def send_email(
+    to: str,
+    body: str,
+    *,
+    subject: str = "Agent 结果",
+    idempotency_key: str = "",
+) -> dict[str, Any]:
     """**有副作用**：必须带幂等键调用，且默认需要审批。
 
-    返回 ``{"external_id": ..., "deduped": bool, "mode": ...}``——``deduped=True`` 表示幂等表命中，
-    这次并没有真的发信。崩溃恢复时这个字段会频繁出现，是审计的关键证据。
+    返回 ``{"external_id": ..., "deduped": bool, "mode": ...}``——``deduped=True``
+    表示幂等表命中，这次并没有真的发信。崩溃恢复时这个字段会频繁出现，是审计的关键证据。
 
     没有配置 ``ARV2_SMTP_HOST`` 时写本地 outbox（评测与演示用）；配置后走 SMTP。
+    SMTP 正文用 ``EmailMessage`` 生成（自动 RFC 2047 编码主题、base64 编码 UTF-8
+    正文），不再手工拼 ``Subject:``，因此中文主题不会触发 ``UnicodeEncodeError``。
     """
+    _check_header(to, "收件人")
+    _check_header(subject, "主题")
     if "@" not in to:
         raise ValueError(f"收件人不像邮箱：{to!r}")
-    external_id = _email_external_id(to, subject, body)
+    external_id = _email_external_id(to, subject, body, idempotency_key)
     host = os.getenv("ARV2_SMTP_HOST", "")
     if host:
         port = int(os.getenv("ARV2_SMTP_PORT", "25"))
+        user = os.getenv("ARV2_SMTP_USER", "")
+        sender = user or "agent@example.invalid"
+        message = EmailMessage(policy=SMTP_POLICY)
+        message["Message-ID"] = f"<{external_id}@agent-runtime-v2>"
+        message["From"] = sender
+        message["To"] = to
+        message["Subject"] = subject
+        message.set_content(body, subtype="plain", charset="utf-8")
         with smtplib.SMTP(host, port, timeout=15) as smtp:
             if os.getenv("ARV2_SMTP_TLS") == "1":
                 smtp.starttls()
-            user = os.getenv("ARV2_SMTP_USER", "")
             if user:
                 smtp.login(user, os.getenv("ARV2_SMTP_PASSWORD", ""))
-            message = f"Message-ID: <{external_id}@agent-runtime-v2>\r\nSubject: {subject}\r\n\r\n{body}"
-            smtp.sendmail(user or "agent@example.invalid", [to], message)
+            smtp.send_message(message)
         return {"external_id": external_id, "deduped": False, "mode": "smtp", "to": to}
 
     target = _outbox_dir()

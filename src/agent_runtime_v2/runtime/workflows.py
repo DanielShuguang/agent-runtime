@@ -20,7 +20,7 @@ from dataclasses import dataclass
 from typing import Any
 
 from ..audit.ledger import Ledger
-from ..domain.events import EventType
+from ..domain.events import EventType, InvariantError
 from ..domain.state import STEP_DONE, STEP_FAILED, RunState
 from ..tools.gateway import Gateway
 from .gates import await_approval
@@ -149,13 +149,18 @@ async def run_agent(ctx: Any, req: Mapping[str, Any] | RunRequest, deps: Runtime
         state = deps.ledger.state(run_id)
 
     if state.fence == 0:
-        record_once(
-            deps.ledger,
-            run_id,
-            EventType.RUN_CLAIMED,
-            {"fence": 1, "worker": "local"},
-            match={"worker": "local"},
-        )
+        try:
+            record_once(
+                deps.ledger,
+                run_id,
+                EventType.RUN_CLAIMED,
+                {"fence": 1, "worker": "local"},
+                match={"worker": "local"},
+            )
+        except InvariantError:
+            # 另一个执行体已经先认领（跨进程竞争）：不要重复跑，直接返回当前状态。
+            # 账本写入期校验会拒绝第二条 fence=1，这里把它当作"已有 worker"。
+            return summarize(deps.ledger.state(run_id))
         state = deps.ledger.state(run_id)
 
     # 投影里的 plan 是步骤列表（fold 只保留规划动作，不保留 model 元数据）。
@@ -210,7 +215,9 @@ async def run_agent(ctx: Any, req: Mapping[str, Any] | RunRequest, deps: Runtime
         step_results = {
             sid: entry.result
             for sid, entry in state.steps.items()
-            if entry.status == STEP_DONE and entry.result
+            # 空 dict / [] / "" 也是合法结果：不能按真假值过滤，否则
+            # 下游 $from 会被误判成“引用了尚未完成的步骤”。
+            if entry.status == STEP_DONE
         }
         try:
             await execute_step(

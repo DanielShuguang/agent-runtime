@@ -132,3 +132,9 @@ class UserRegistry:
 Restate 已补真实端到端、kill -9、审批、30 分钟长跑与长任务中途崩溃；真实模型只剩
 “填入密钥后跑一次 `llm-check`/`plan --llm-config`”这一步，多 worker 仍明确不在范围，
 见 `docs/11-acceptance.md` 末表。
+
+## 审查轮（2026-12-11）
+
+对全量代码做了一次分组审查（审计/运行时/工具/外围），修复了 SSRF、MCP 环境泄漏、SMTP 头注入、
+账本写入期不变量、审批信号丢失、同 run 并发、评测口径等缺陷，新增 `tests/test_hardening.py`。
+报告与残余风险见 [13-code-review.md](13-code-review.md)。

@@ -21,7 +21,7 @@ SHORT_TASKS: tuple[Task, ...] = (
     ),
     Task(
         task_id="short-02",
-        prompt="把英文单词 deadline 翻译成中文，只给一个最常用的译法。",
+        prompt="把英文单词 deadline 翻译成中文，分别给出「截止」与「期限」两个常用译法。",
         expect={"patterns": ["截止", "期限"]},
         tags=("short", "翻译"),
     ),

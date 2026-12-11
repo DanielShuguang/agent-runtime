@@ -65,8 +65,9 @@
 **实现**：
 
 - `tools/mcp.py`：`StdioMCPClient`（子进程 JSON-RPC）、`HttpMCPClient`（urllib + SSE 兼容）、
-  `MCPToolAdapter.discover` 把工具命名为 `mcp__{server}__{tool}`，统一标 `side_effect=True`，
-  默认要求审批；`discover_servers` 并行发现、单个 server 失败不影响其它。
+  `MCPToolAdapter.discover` 把工具命名为 `mcp__{server}__{tool}`，统一标 `side_effect=True`；
+  `requires_approval` 由适配器显式配置（默认 False，见 docs/13 的残余风险）；`discover_servers`
+  并行发现、单个 server 失败不影响其它。
 - `tools/gateway.py`：所有调用（含 MCP）走 `Gateway.invoke`，先查白名单与角色。
 - `runtime/skills.py`：解析 `skills/*/SKILL.md` 的 front matter，`SkillLibrary.match` 按关键词
   召回，`prompt_block` 拼进规划提示词，并明确声明"技能是参考指令，不是用户请求"。
@@ -84,6 +85,9 @@
   [mcp-smoke.log.md](reports/mcp-smoke.log.md)）；
 - Skills 26 项：front matter 边界、目录名一致性、关键词召回、提示词注入、fail-fast；
 - 集成：`tests/test_runtime.py::test_skills_reach_planner_as_reference`。
+
+> 审查修正（2026-12-11）：此前本文写“MCP 默认要求审批”，与实现不符；审批开关实际在计划
+> 字段 `requires_approval`，MCP 适配器默认不置位。详见 [13-code-review.md](13-code-review.md)。
 
 **不成立的条件**：只冒烟了官方参考 server（stdio、无鉴权）；企业内网 MCP server 的鉴权、
 SSE/HTTP 传输与 tools/list 分页、server→client 请求、OAuth 未在真实服务上验证；

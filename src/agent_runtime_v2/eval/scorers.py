@@ -22,6 +22,9 @@ def exact_match(expected_key: str = "answer") -> Scorer:
     """精确匹配：期望值与输出完全一致得 1，否则 0。"""
 
     def score(task: Mapping[str, Any], output: Mapping[str, Any]) -> float:
+        # 缺键不能判满分：{} 与 {} 的 get() 都为 None，会让"没答出来"变成 1 分。
+        if expected_key not in output:
+            return 0.0
         return 1.0 if task.get(expected_key) == output.get(expected_key) else 0.0
 
     return score
@@ -99,6 +102,15 @@ def score_task(spec: Mapping[str, Any], output: Mapping[str, Any]) -> float:
     """
 
     kind = spec.get("type")
+    if kind is None:
+        # 随包数据集（eval/datasets.py）只写 answer/patterns/rubric，不带 type；
+        # 这里按字段推断，避免"文档说可直接 score_task、实际第一条就报未知类型"。
+        if "rubric" in spec:
+            kind = "judge"
+        elif "patterns" in spec or "forbid" in spec:
+            kind = "rule"
+        elif any(key in spec for key in ("value", "expected", "answer")):
+            kind = "exact"
     if kind == "exact":
         key = str(spec.get("key", "answer"))
         if "value" in spec:

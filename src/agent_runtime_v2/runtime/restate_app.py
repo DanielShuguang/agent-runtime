@@ -26,11 +26,12 @@ from ..audit.ledger import SqliteLedger
 from ..audit.side_effects import SideEffectStore
 from ..config import Config
 from ..domain.events import EventType
+from ..domain.state import STATUS_WAITING_APPROVAL
 from ..tools.builtin import BUILTIN_TOOLS
 from ..tools.gateway import Gateway, ToolError, call_key
 from .planner import ScriptedPlanner, validate_plan
 from .recording import find_matching, record_once
-from .steps import args_digest, resolve_args
+from .steps import StepError, args_digest, resolve_args
 from .workflows import RunRequest, RuntimeDeps, summarize
 
 try:  # Restate 是可选依赖；未安装时本模块仍然可以导入，便于契约测试。
@@ -291,6 +292,10 @@ def _ensure_started(ledger: Any, req: RunRequest, planner: Any) -> dict[str, Any
         }
 
     plan = planner.plan(req.task)
+    if inspect.isawaitable(plan):
+        raise TerminalError(
+            "Restate 适配层暂不支持 async planner：规划结果会进入 journal，必须同步且确定性"
+        )
     steps = [step.as_dict() for step in plan.steps]
     validate_plan(plan.steps)
     record_once(
@@ -512,7 +517,20 @@ async def run_agent_restate(ctx: Any, req: RunRequest, deps: RuntimeDeps) -> dic
             results[step_id] = await adapter.run(f"result:{step_id}", finalize_action)
             continue
 
-        args = resolve_args(step.get("args") or {}, results)
+        try:
+            args = resolve_args(step.get("args") or {}, results)
+        except StepError as exc:
+            # 参数解析失败是确定性错误，必须在 durable 段外落账后退出；
+            # 否则 Restate 会把它当瞬时故障无限重试，账本里连一条 run.failed 都没有。
+            record_once(
+                deps.ledger,
+                req.run_id,
+                EventType.RUN_FAILED,
+                {"error": str(exc)[:2000], "step_id": step_id},
+                match={"step_id": step_id},
+                actor="runtime",
+            )
+            return summarize(deps.ledger.state(req.run_id))
         result = await _execute_tool_step(adapter, deps, req.run_id, step, args)
         if result is None and deps.ledger.state(req.run_id).is_terminal:
             return summarize(deps.ledger.state(req.run_id))
@@ -528,8 +546,33 @@ async def run_agent_restate(ctx: Any, req: RunRequest, deps: RuntimeDeps) -> dic
     return summarize(deps.ledger.state(req.run_id))
 
 
-if restate is not None:
+def _validate_approve(
+    ledger: Any, run_id: str, step_id: str, payload: Mapping[str, Any]
+) -> dict[str, Any]:
+    """审批前置校验：run 必须真实处在等待该步骤审批的状态。
 
+    本地入口有 token/角色/组织校验；Restate 入口若只解析 promise，任何能访问
+    ingress 的人都能提前写入批准（promise 会持久化到 workflow 走到闸门）。
+    这里至少把"状态 + 步骤 + 组织"对齐，身份鉴权仍由部署层负责并在文档里写明。
+    """
+    if not str(payload.get("by") or "").strip():
+        raise TerminalError("approve 请求缺少 by（审批人标识）")
+    try:
+        state = ledger.state(run_id)
+    except KeyError as exc:
+        raise TerminalError(f"run {run_id!r} 不存在，不能审批") from exc
+    if state.status != STATUS_WAITING_APPROVAL:
+        raise TerminalError(f"run 当前状态为 {state.status}，没有待审批的步骤")
+    pending = state.pending_approval
+    if pending is None or pending != step_id:
+        raise TerminalError(f"步骤 {step_id!r} 不是当前待审批步骤（pending={pending!r}）")
+    org_id = str(payload.get("org_id") or "")
+    if org_id and org_id != state.org_id:
+        raise TerminalError(f"审批人组织 {org_id!r} 与 run 的组织 {state.org_id!r} 不一致")
+    return state
+
+
+if restate is not None:
     class AgentRun(Workflow):
         """Restate Workflow：``run`` 主 handler + ``approve`` 审批 signal。"""
 
@@ -607,6 +650,16 @@ if restate is not None:
                 raise TerminalError("approve 请求缺少 step_id")
             if decision not in {"approved", "rejected"}:
                 raise TerminalError(f"approve decision 只能是 approved/rejected：{decision!r}")
+
+            key_fn = getattr(ctx, "key", None)
+            run_id = str(payload.get("run_id") or "").strip()
+            if not run_id and callable(key_fn):
+                run_id = str(key_fn() or "").strip()
+            if not run_id:
+                raise TerminalError("approve 请求缺少 run_id（或无法从 workflow key 推断）")
+
+            deps = self.dependencies()
+            _validate_approve(deps.ledger, run_id, step_id, payload)
 
             signal_name = f"approve:{step_id}"
             promise = ctx.promise(signal_name)

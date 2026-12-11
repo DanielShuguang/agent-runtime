@@ -68,16 +68,20 @@ def validate_plan(steps: Sequence[Step], *, max_steps: int = 100) -> None:
     if len(steps) > max_steps:
         raise InvariantError(f"计划步数 {len(steps)} 超过上限 {max_steps}")
     seen: set[str] = set()
-    for step in steps:
+    finalize_at: int | None = None
+    for index, step in enumerate(steps):
         if not step.step_id:
             raise InvariantError("step_id 不能为空")
         if step.step_id in seen:
             raise InvariantError(f"step_id 重复：{step.step_id}")
-        seen.add(step.step_id)
         if step.kind not in VALID_KINDS:
             raise InvariantError(f"未知步骤类型：{step.kind}")
         if step.kind == "tool" and not step.tool:
             raise InvariantError(f"{step.step_id} 是 tool 步但没有工具名")
+        if step.kind == "finalize":
+            if finalize_at is not None:
+                raise InvariantError("计划里只能有一个 finalize 步骤")
+            finalize_at = index
         if not isinstance(step.args, Mapping):
             raise InvariantError(f"{step.step_id} 的 args 必须是字典")
         if "$from" in step.args:
@@ -85,6 +89,40 @@ def validate_plan(steps: Sequence[Step], *, max_steps: int = 100) -> None:
                 f"{step.step_id} 的 args 整体是一个 $from 引用；"
                 "引用只能作为某个参数的值（见 docs 与 v1 的踩坑记录）"
             )
+        # 参数必须能稳定 JSON 化：set 等无序容器会让 call_key 在不同进程间变化，
+        # 崩溃恢复时幂等表因此命不中（见 docs/13 的 P2-8）。
+        try:
+            json.dumps(step.args, ensure_ascii=False, sort_keys=True)
+        except TypeError as exc:
+            raise InvariantError(
+                f"{step.step_id} 的 args 含无法稳定 JSON 化的值：{exc}"
+            ) from exc
+        # 引用必须指向"更早且已出现"的步骤；自动补位会让运行期才报错并浪费一次模型调用。
+        for source in _from_sources(step.args):
+            if source == step.step_id:
+                raise InvariantError(f"{step.step_id} 不能引用自己的结果")
+            if source not in seen:
+                raise InvariantError(
+                    f"{step.step_id} 引用了尚未出现的步骤结果：{source}"
+                )
+        seen.add(step.step_id)
+    if finalize_at is not None and finalize_at != len(steps) - 1:
+        raise InvariantError("finalize 必须是计划的最后一步")
+
+
+def _from_sources(value: Any) -> list[str]:
+    """递归收集 args 里所有 ``$from`` 引用的步骤 id（用于计划期校验）。"""
+
+    sources: list[str] = []
+    if isinstance(value, Mapping):
+        if "$from" in value:
+            sources.append(str(value["$from"]))
+        for item in value.values():
+            sources.extend(_from_sources(item))
+    elif isinstance(value, (list, tuple)):
+        for item in value:
+            sources.extend(_from_sources(item))
+    return sources
 
 
 class PlanRejected(InvariantError):
@@ -189,7 +227,14 @@ class LLMPlanner:
                 prompt = self.build_prompt(
                     task, user_id=user_id, memory=memory, error=last_error
                 )
-            text = llm(prompt)
+            try:
+                text = llm(prompt)
+            except Exception as exc:  # 网络/限流失败也重试一次
+                last_error = f"{type(exc).__name__}: {exc}"
+                self.last_error = last_error
+                if attempt + 1 >= self.MAX_ATTEMPTS:
+                    raise
+                continue
             last_text = _text_preview(text)
             try:
                 steps = self.parse_plan_text(text)
@@ -223,8 +268,10 @@ class LLMPlanner:
         text = llm(prompt)
         try:
             steps = self.parse_plan_text(text)
-            validate_plan(steps, max_steps=self.max_steps)
+            # 先查"已完成步骤不可动"，再查通用计划校验：否则重排后的前向引用会
+            # 抢先报"引用了尚未出现的步骤"，掩盖真正的修订原因。
             self._check_completed_steps(plan, steps, completed)
+            validate_plan(steps, max_steps=self.max_steps)
         except InvariantError as exc:
             self.last_error = str(exc)
             raise PlanRejected(

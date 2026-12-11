@@ -6,6 +6,7 @@ Restate 的 ``ctx`` 换成了 :class:`~agent_runtime_v2.audit.durable.LocalDurab
 
 from __future__ import annotations
 
+import asyncio
 import json
 import time
 import uuid
@@ -18,7 +19,7 @@ from ..audit.durable import LocalDurableContext, Suspended, WorkerCrash
 from ..audit.ledger import Ledger, SqliteLedger
 from ..audit.side_effects import SideEffectStore
 from ..config import Config
-from ..domain.events import EventType
+from ..domain.events import EventType, InvariantError
 from ..domain.state import STATUS_COMPLETED, STATUS_WAITING_APPROVAL, RunState
 from ..memory.store import MemoryStore
 from ..tools.builtin import BUILTIN_TOOLS
@@ -36,6 +37,16 @@ class RuntimeOptions:
 
     approval_timeout_s: float = 24 * 60 * 60
     tool_timeout_s: float = 300.0
+
+
+#: 同一 run 的进程内串行锁。跨进程仍由 SQLite 写锁 + 账本不变量兜底；这里解决
+#: "同一进程误开两个 LocalRuntime / 并发 execute" 导致真实副作用双发的问题。
+_RUN_LOCKS: dict[tuple[int, str], asyncio.Lock] = {}
+
+
+def _execution_lock(run_id: str) -> asyncio.Lock:
+    key = (id(asyncio.get_running_loop()), run_id)
+    return _RUN_LOCKS.setdefault(key, asyncio.Lock())
 
 
 class LocalRuntime:
@@ -122,6 +133,10 @@ class LocalRuntime:
 
     async def execute(self, run_id: str) -> dict[str, Any]:
         """执行（或恢复）一个 run，返回稳定摘要。挂起时状态为 waiting_approval。"""
+        async with _execution_lock(run_id):
+            return await self._execute_locked(run_id)
+
+    async def _execute_locked(self, run_id: str) -> dict[str, Any]:
         state = self.ledger.state(run_id)
         if state.event_count == 0:
             raise KeyError(f"run 不存在：{run_id}")
@@ -152,6 +167,9 @@ class LocalRuntime:
             return summarize(self.ledger.state(run_id))
         except WorkerCrash:
             # 模拟崩溃：不改状态，进程"死"在这里，由调用方重开进程后 execute。
+            raise
+        except InvariantError:
+            # 账本已被别的执行体写坏/写重复：不要把它伪装成业务失败。
             raise
         except Exception as exc:  # noqa: BLE001 - 顶层必须兜底成 run.failed
             record_once(

@@ -20,6 +20,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 from urllib.error import HTTPError, URLError
+from urllib.parse import urlparse
 from urllib.request import Request, urlopen
 
 #: 默认配置文件位置（相对当前工作目录），可用 ``ARV2_LLM_CONFIG`` 覆盖。
@@ -39,7 +40,7 @@ class LLMConfig:
     """一份可用的模型配置；``api_key`` 不参与任何日志输出。"""
 
     base_url: str
-    api_key: str
+    api_key: str = field(repr=False)
     model: str
     provider: str = "openai-compatible"
     temperature: float = 0.0
@@ -78,8 +79,13 @@ def load_llm_config(path: str | Path | None = None) -> LLMConfig:
     base_url = str(raw.get("base_url", "")).strip()
     api_key = str(raw.get("api_key", "")).strip()
     model = str(raw.get("model", "")).strip()
-    if not base_url or "://" not in base_url:
-        raise LLMConfigError("配置项 base_url 缺失或不是 http(s) URL")
+    parsed_url = urlparse(base_url)
+    if parsed_url.scheme not in ("http", "https") or not parsed_url.hostname:
+        raise LLMConfigError("配置项 base_url 必须是完整的 http(s) URL")
+    if parsed_url.query or parsed_url.fragment:
+        raise LLMConfigError("配置项 base_url 不应带查询串或片段（拼路径会出错）")
+    if parsed_url.scheme == "http" and parsed_url.hostname not in {"localhost", "127.0.0.1", "::1"}:
+        raise LLMConfigError("非本机模型服务必须使用 https，避免密钥明文传输")
     if not model:
         raise LLMConfigError("配置项 model 不能为空（例如 deepseek-chat、gpt-4o-mini）")
     if _looks_placeholder(api_key):
@@ -164,7 +170,10 @@ class OpenAICompatibleClient:
                 body = response.read().decode("utf-8", errors="replace")
         except HTTPError as exc:
             detail = exc.read().decode("utf-8", errors="replace")[:500]
-            raise LLMCallError(f"模型接口返回 HTTP {exc.code}：{detail}") from exc
+            # 有的供应商会在错误体里回显 Authorization/密钥，先脱敏再进异常与日志。
+            raise LLMCallError(
+                f"模型接口返回 HTTP {exc.code}：{_redact(detail, self.config.api_key)}"
+            ) from exc
         except URLError as exc:
             raise LLMCallError(f"无法连接模型接口 {url}：{exc.reason}") from exc
         except TimeoutError as exc:
@@ -174,10 +183,19 @@ class OpenAICompatibleClient:
             data = json.loads(body)
             content = data["choices"][0]["message"]["content"]
         except (ValueError, KeyError, IndexError, TypeError) as exc:
-            raise LLMCallError(f"模型响应结构不符合预期：{body[:300]}") from exc
+            raise LLMCallError(
+                f"模型响应结构不符合预期：{_redact(body[:300], self.config.api_key)}"
+            ) from exc
         if not isinstance(content, str):
             raise LLMCallError(f"模型返回的 content 不是文本：{content!r}")
         return content
+
+
+def _redact(text: str, secret: str) -> str:
+    """把文本里出现的密钥替换成 ``***``；空密钥不处理。"""
+    if secret and secret in text:
+        return text.replace(secret, "***")
+    return text
 
 
 def build_llm(config: LLMConfig) -> Callable[[str], str]:

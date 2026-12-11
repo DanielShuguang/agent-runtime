@@ -152,6 +152,7 @@ scripts/restate_approval.sh run_approval_2 "Python 官方教程 入门" approved
 | [docs/09-dev-plan.md](docs/09-dev-plan.md) | 十轮开发计划、契约与进度记录 |
 | [docs/10-restate-adapter.md](docs/10-restate-adapter.md) | Restate 适配层映射、已测边界与未验证项 |
 | [docs/11-acceptance.md](docs/11-acceptance.md) | 六条需求逐条验收证据与复现命令 |
+| [docs/13-code-review.md](docs/13-code-review.md) | 全量代码审查：已修缺陷、验证结果与残余风险 |
 | [docs/benchmark-report.md](docs/benchmark-report.md) | 离线 harness 对比报告（脚本生成，含口径与限制） |
 
 ## 已知限制（不是"待办清单"，是当前事实）

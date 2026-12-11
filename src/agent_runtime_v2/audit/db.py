@@ -140,14 +140,23 @@ class Database:
         """
         with self._lock:
             cur = self._conn.cursor()
-            cur.execute("BEGIN IMMEDIATE")
+            # 同一连接上的嵌套 tx：SQLite 不支持嵌套 BEGIN，用 SAVEPOINT 表达
+            # "内层失败只回滚内层"。否则在 tx 里调用会开 tx 的辅助函数会直接报错，
+            # 甚至把外层已写入的行一起回滚。
+            nested = self._conn.in_transaction
+            savepoint = f"arv2_sp_{id(cur)}"
+            cur.execute(f"SAVEPOINT {savepoint}" if nested else "BEGIN IMMEDIATE")
             try:
                 yield cur
             except BaseException:
-                cur.execute("ROLLBACK")
+                if nested:
+                    cur.execute(f"ROLLBACK TO {savepoint}")
+                    cur.execute(f"RELEASE {savepoint}")
+                else:
+                    cur.execute("ROLLBACK")
                 raise
             else:
-                cur.execute("COMMIT")
+                cur.execute(f"RELEASE {savepoint}" if nested else "COMMIT")
             finally:
                 cur.close()
 

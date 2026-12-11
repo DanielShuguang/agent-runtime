@@ -12,7 +12,7 @@
 from __future__ import annotations
 
 import json
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from typing import Any, Protocol, runtime_checkable
 
 from ..domain.events import GENESIS, Event, EventType, InvariantError, make_event
@@ -22,6 +22,25 @@ from .db import Database
 
 class LedgerError(RuntimeError):
     """账本层的可恢复错误（并发冲突、重复追加）。"""
+
+
+def validate_fold(events: Sequence[Event], event: Event) -> None:
+    """写入前先折叠一遍：拒绝会产生非法状态的记录。
+
+    结构校验（``check_append``）只能看出事件类型是否该出现；I4/I5/I7/I8 依赖
+    已有状态（有没有对应 intent、审批是否未决、fence 是否递增）。这些不变量如果
+    等到读取时才检查，一条写错的记录就会让整个 run 永久不可读，而且 ``verify``
+    仍然显示哈希链完好。宁可在写入时拒绝，也不留下"确定非法"的审计记录。
+
+    这里捕获所有异常（包括畸形 payload 引起的 ``KeyError``/``TypeError``），
+    因为它们对账本来说都意味着"这条记录无法折叠"，而不是调用方的业务错误。
+    """
+    try:
+        fold([*events, event])
+    except Exception as exc:  # 统一转成不变量错误，保留原始文本
+        raise InvariantError(
+            f"拒绝写入 {event.type}#{event.seq}：{exc}（写入期校验，账本不留非法记录）"
+        ) from exc
 
 
 def check_append(previous_type: str | None, etype: str, run_id: str) -> None:
@@ -133,6 +152,7 @@ class InMemoryLedger:
             actor=actor,
             prev_digest=prev_digest,
         )
+        validate_fold(events, event)
         events.append(event)
         return event
 
@@ -193,6 +213,7 @@ class SqliteLedger:
                 actor=actor,
                 prev_digest=prev_digest,
             )
+            validate_fold(self.read(run_id), event)
             org_id = str(body.get("org_id") or (last["org_id"] if last is not None else ""))
             cur.execute(
                 "INSERT INTO events "

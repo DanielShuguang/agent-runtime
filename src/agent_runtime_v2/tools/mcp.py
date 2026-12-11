@@ -220,7 +220,7 @@ class StdioMCPClient:
                 return
             if self._closed:
                 raise RuntimeError("MCP stdio 客户端已关闭")
-            merged_env = None if self.env is None else {**os.environ, **self.env}
+            merged_env = _subprocess_env(self.env)
             try:
                 self._proc = await asyncio.create_subprocess_exec(
                     *self.command,
@@ -555,6 +555,34 @@ def _make_tool_fn(client: MCPClient, tool_name: str) -> Callable[..., Awaitable[
     return _fn
 
 
+#: 子进程必需的系统变量白名单。**不要**默认继承整个 ``os.environ``——否则
+#: ``ARV2_SMTP_PASSWORD``、模型 API Key 等都会被第三方 MCP server 读到。
+_ENV_WHITELIST = (
+    "PATH",
+    "PATHEXT",
+    "SYSTEMROOT",
+    "COMSPEC",
+    "WINDIR",
+    "HOME",
+    "USERPROFILE",
+    "TEMP",
+    "TMP",
+    "LANG",
+    "LC_ALL",
+    "HTTP_PROXY",
+    "HTTPS_PROXY",
+    "NO_PROXY",
+)
+
+
+def _subprocess_env(extra: Mapping[str, str] | None) -> dict[str, str]:
+    """构造 MCP 子进程环境：系统必需变量 + 调用方显式传入的变量。"""
+    env = {key: os.environ[key] for key in _ENV_WHITELIST if key in os.environ}
+    if extra:
+        env.update({str(k): str(v) for k, v in extra.items()})
+    return env
+
+
 @dataclass(slots=True)
 class MCPToolAdapter:
     """把 MCP 工具包装成网关可注册的形式。
@@ -562,12 +590,15 @@ class MCPToolAdapter:
     设计要点：
       1. ``spec.name`` 加前缀 ``mcp__<server>__<tool>``，避免与内置工具命名冲突；
       2. ``required`` 从 MCP 的 ``inputSchema.required`` 映射，不要手抄；
-      3. ``side_effect`` 无法从 schema 推断——**默认按 True 处理**（宁可多审批，不可静默副作用）；
-      4. 超时与重试由 steps 层控制，适配器不自己做重试（否则会破坏幂等判定的时序）。
+      3. ``side_effect`` 无法从 schema 推断——**默认按 True 处理**（保守）；
+      4. 是否强制审批由部署方的 ``requires_approval`` 显式决定，默认 False；
+         调用方若知道某台 server 有写操作，应显式打开（网关/执行层负责生效）；
+      5. 超时与重试由 steps 层控制，适配器不自己做重试（否则会破坏幂等判定的时序）。
     """
 
     server_name: str
     client: MCPClient
+    requires_approval: bool = False
 
     async def discover(self) -> list[ToolSpec]:
         """拉取 ``tools/list`` 并逐个生成 :class:`ToolSpec`。"""
@@ -602,6 +633,12 @@ class MCPToolAdapter:
                     required=_required_fields(tool.get("inputSchema")),
                     side_effect=True,
                     fn=fn,
+                    description=(
+                        description.strip()
+                        if isinstance(description, str) and description.strip()
+                        else f"调用 MCP 工具 {tool_name}（server={self.server_name}）"
+                    ),
+                    requires_approval=self.requires_approval,
                 )
             )
         return specs
