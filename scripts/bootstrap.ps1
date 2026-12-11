@@ -8,7 +8,11 @@ Set-Location $root
 
 if (-not (Test-Path ".venv")) {
     Write-Host "== 创建 .venv ==" -ForegroundColor Cyan
-    py -m venv .venv
+    if (Get-Command py -ErrorAction SilentlyContinue) {
+        py -m venv .venv
+    } else {
+        python -m venv .venv
+    }
 }
 $python = Join-Path $root ".venv\Scripts\python.exe"
 Write-Host "== 安装项目与开发依赖 ==" -ForegroundColor Cyan

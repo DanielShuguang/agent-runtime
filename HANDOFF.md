@@ -28,7 +28,7 @@ agent-runtime verify <run_id>
 不装依赖也可以：
 
 ```bash
-PYTHONPATH=src python -m agent_runtime.cli plan "演示任务"
+PYTHONPATH=src python -m agent_runtime.cli plan --task "演示任务"
 ```
 
 ## 接手先看什么

@@ -53,6 +53,17 @@ class Envelope:
             )
 
 
+def _env_int(name: str, default: object) -> int:
+    """读取整数环境变量；为空用默认值，非法值给出中文错误而不是裸 ValueError。"""
+    raw = os.getenv(name)
+    if raw is None or not raw.strip():
+        return int(default)  # type: ignore[arg-type]
+    try:
+        return int(raw)
+    except ValueError:
+        raise ValueError(f"{name} 必须是整数，当前值：{raw!r}") from None
+
+
 @dataclass(slots=True)
 class Config:
     """运行配置。环境变量前缀 ``ARV_``。
@@ -82,8 +93,8 @@ class Config:
             restate_url=os.getenv("ARV_RESTATE_URL", d["restate_url"]),
             restate_admin_url=os.getenv("ARV_RESTATE_ADMIN_URL", d["restate_admin_url"]),
             org_id=os.getenv("ARV_ORG_ID", d["org_id"]),
-            step_timeout_s=int(os.getenv("ARV_STEP_TIMEOUT_S", d["step_timeout_s"])),
-            approval_timeout_s=int(os.getenv("ARV_APPROVAL_TIMEOUT_S", d["approval_timeout_s"])),
+            step_timeout_s=_env_int("ARV_STEP_TIMEOUT_S", d["step_timeout_s"]),
+            approval_timeout_s=_env_int("ARV_APPROVAL_TIMEOUT_S", d["approval_timeout_s"]),
         )
 
 

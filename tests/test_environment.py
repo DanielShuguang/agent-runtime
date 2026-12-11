@@ -5,6 +5,8 @@ from __future__ import annotations
 import os
 from pathlib import Path
 
+import pytest
+
 from agent_runtime import config as config_module
 from agent_runtime.cli import main
 from agent_runtime.config import Config, load_dotenv, sqlite_path
@@ -46,6 +48,29 @@ def test_sqlite_path() -> None:
     assert sqlite_path("sqlite:////tmp/a.db") is not None
     assert sqlite_path("postgresql://localhost/db") is None
     assert sqlite_path("sqlite:///:memory:") is None
+
+
+def test_main_loads_dotenv_for_default_db(tmp_path: Path, monkeypatch) -> None:
+    """所有子命令都应在 dispatch 前加载 .env，而不是只有 Config.from_env 的路径。"""
+    _clear_arv(monkeypatch)
+    monkeypatch.chdir(tmp_path)
+    db_file = tmp_path / "from-env.db"
+    (tmp_path / ".env").write_text(
+        f"ARV_DATABASE_URL=sqlite:///{db_file.as_posix()}\n",
+        encoding="utf-8",
+    )
+    try:
+        assert main(["inspect", "run_missing"]) == 1
+        assert db_file.is_file()
+    finally:
+        os.environ.pop("ARV_DATABASE_URL", None)
+
+
+def test_config_rejects_invalid_integer(monkeypatch) -> None:
+    _clear_arv(monkeypatch)
+    monkeypatch.setenv("ARV_STEP_TIMEOUT_S", "abc")
+    with pytest.raises(ValueError, match="ARV_STEP_TIMEOUT_S"):
+        Config.from_env()
 
 
 def test_init_is_idempotent_and_force_overwrites(tmp_path: Path, monkeypatch) -> None:

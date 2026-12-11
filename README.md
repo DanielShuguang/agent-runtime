@@ -140,7 +140,7 @@ PYTHONPATH=src python -m agent_runtime.cli plan --task "演示任务"
 ```text
 agent-runtime init                       生成 .env/.data/模型配置（幂等）
 agent-runtime doctor [--check-restate]   环境、配置来源、数据库目录、信封
-agent-runtime plan "任务"                 只生成计划
+agent-runtime plan --task "任务"          只生成计划
 agent-runtime run "任务" --token ...     认证后执行（同步，本地内核）
 agent-runtime approve <run> <step> ...   批准/拒绝等待中的步骤
 agent-runtime inspect <run> [--events]   查看状态与事件

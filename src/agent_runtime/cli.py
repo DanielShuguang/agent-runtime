@@ -25,7 +25,7 @@ from typing import Any
 from .audit.db import Database
 from .audit.ledger import InMemoryLedger, SqliteLedger
 from .audit.side_effects import SideEffectStore
-from .config import Config, Envelope, dotenv_file, sqlite_path
+from .config import Config, Envelope, dotenv_file, load_dotenv, sqlite_path
 from .domain.events import EventType
 from .eval.datasets import ALL_TASKS
 from .eval.local_adapter import LocalHarnessAdapter, offline_tool_specs
@@ -158,7 +158,11 @@ def _state_payload(state: Any) -> dict[str, Any]:
 def cmd_doctor(args: argparse.Namespace) -> int:
     """打印环境、配置来源与边界信封，用于开工前确认这台机器能不能跑。"""
     env = Envelope()
-    cfg = Config.from_env()
+    try:
+        cfg = Config.from_env()
+    except ValueError as exc:
+        _err(f"配置不合法：{exc}")
+        return 1
     print("== env ==")
     print(f"python      : {platform.python_version()} ({sys.executable})")
     print(f"platform    : {platform.system()} {platform.release()} ({platform.machine()})")
@@ -671,6 +675,9 @@ def build_parser() -> argparse.ArgumentParser:
 
 
 def main(argv: list[str] | None = None) -> int:
+    # 先加载 .env，保证所有子命令（不只是 Config.from_env 的路径）看到同一份配置；
+    # 真实环境变量优先，所以命令行/系统环境仍可临时覆盖。
+    load_dotenv()
     parser = build_parser()
     args = parser.parse_args(argv)
     return int(args.func(args))
