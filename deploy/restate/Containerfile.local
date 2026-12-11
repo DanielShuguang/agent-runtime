@@ -1,0 +1,7 @@
+# 本地构建 Restate 镜像：复用已下载的静态二进制与宿主 CA 证书，无需拉取基础镜像。
+# 构建上下文需要包含 restate-server 与 ca-certificates.crt，见 scripts/restate_podman.sh。
+FROM scratch
+COPY restate-server /usr/local/bin/restate-server
+COPY ca-certificates.crt /etc/ssl/certs/ca-certificates.crt
+EXPOSE 8080 9070 5122
+ENTRYPOINT ["/usr/local/bin/restate-server"]

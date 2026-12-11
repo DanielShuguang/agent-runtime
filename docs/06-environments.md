@@ -60,9 +60,10 @@ macOS 自带 Python 可能低于 3.11，建议 `brew install python@3.12`。Appl
 3. Windows 与 WSL 的 `localhost` 行为取决于 WSL 版本：新版本自动转发，旧版本需要
    `wsl hostname -I` 取 IP。跨系统互连不通时，把 endpoint 与 Restate 都放在同一侧。
 
-Restate 服务端没有 Windows 原生二进制，Windows 用户有两种选择：
+Restate 服务端没有 Windows 原生二进制，Windows 用户有三种选择：
 
 - WSL 内跑 `restate-server`；
+- WSL 内用 Podman 跑 Restate 容器（已验证，见下方 D 节）；
 - 或 Docker Desktop + `deploy/restate/docker-compose.yml`。
 
 ## 四、Restate 的三种启动方式
@@ -82,6 +83,35 @@ docker compose -f deploy/restate/docker-compose.yml up -d
 ```
 
 镜像与端口见 compose 文件；本机未安装 Docker，未做实测，按官方镜像标签使用。
+
+**D. Podman（Windows + WSL，已验证）**
+
+Windows 上没有 Restate 原生二进制时，可以在 WSL 内用 Podman 跑容器。官方镜像
+在 Windows Podman machine 初始化时可能因镜像层下载停滞，推荐用本地静态二进制构建：
+
+```bash
+# WSL 内
+sudo apt install -y podman
+
+# 用本机已下载的 restate-server 构建镜像（无需拉基础镜像）
+bash scripts/restate_podman.sh build
+bash scripts/restate_podman.sh start
+
+# endpoint 也放在 WSL（容器用 host 网络，二者共享 127.0.0.1）
+ARV_RESTATE_APPROVAL=0 /root/arv2-venv/bin/python scripts/restate_serve.py \
+  --host 0.0.0.0 --port 9080 --db /root/restate/audit-podman.db
+
+# 注册；Restate 1.8 需要显式 use_http_11
+bash scripts/restate_podman.sh register
+```
+
+- 镜像由 `deploy/restate/Containerfile.local` 定义，构建上下文包含静态二进制与
+  宿主 `ca-certificates.crt`（scratch 镜像没有根证书，缺了 Restate 会启动即 panic）；
+- 容器使用 `--network host`，因此只适用于 Linux/WSL；Podman Desktop 的 Windows
+  虚拟机需要改成端口映射，并把 endpoint 放进同一侧；
+- Windows 侧访问用 `http://localhost:9070`、`http://localhost:8080`。WSL 转发只
+  监听 IPv6 回环，`127.0.0.1` 可能被拒绝；
+- 实测记录见 [docs/reports/restate-podman.log.md](reports/restate-podman.log.md)。
 
 **C. 不启动**
 
