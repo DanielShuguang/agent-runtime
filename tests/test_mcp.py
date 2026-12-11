@@ -18,7 +18,7 @@ from typing import Any, TypeVar
 
 import pytest
 
-from agent_runtime_v2.tools.mcp import (
+from agent_runtime.tools.mcp import (
     HttpMCPClient,
     MCPToolAdapter,
     StdioMCPClient,

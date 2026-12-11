@@ -12,12 +12,12 @@ import sys
 from pathlib import Path
 from typing import Any
 
-from agent_runtime_v2.audit.db import Database
-from agent_runtime_v2.audit.ledger import SqliteLedger
-from agent_runtime_v2.audit.side_effects import SideEffectStore
-from agent_runtime_v2.runtime.local import LocalRuntime, RuntimeOptions
-from agent_runtime_v2.runtime.planner import ScriptedPlanner
-from agent_runtime_v2.tools.gateway import Gateway, ToolSpec
+from agent_runtime.audit.db import Database
+from agent_runtime.audit.ledger import SqliteLedger
+from agent_runtime.audit.side_effects import SideEffectStore
+from agent_runtime.runtime.local import LocalRuntime, RuntimeOptions
+from agent_runtime.runtime.planner import ScriptedPlanner
+from agent_runtime.tools.gateway import Gateway, ToolSpec
 
 CRASH_CODE = 17
 CALLS_FILE = "crash_calls.txt"

@@ -14,7 +14,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "src"))
 
-from agent_runtime_v2.tools.mcp import MCPToolAdapter, StdioMCPClient
+from agent_runtime.tools.mcp import MCPToolAdapter, StdioMCPClient
 
 
 async def main() -> int:

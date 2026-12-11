@@ -1,9 +1,9 @@
-"""契约测试：守护骨架的**不变量**，而不是业务功能。
+"""契约测试：守护核心**不变量**，而不是业务功能。
 
 这些测试不需要 Restate、不需要网络、不需要模型。它们保证：
 - 事件链与折叠是确定的（评测可复现的前提）；
 - I1/I4/I5/I6/I7/I8 在代码里真的会拦人（不是文档里写写）；
-- 计划校验能挡住 v1 踩过的坑。
+- 计划校验能挡住早期实现踩过的坑。
 """
 
 from __future__ import annotations
@@ -12,11 +12,11 @@ import dataclasses
 
 import pytest
 
-from agent_runtime_v2.audit.ledger import InMemoryLedger
-from agent_runtime_v2.domain.events import EventType, InvariantError
-from agent_runtime_v2.domain.state import STEP_PENDING, STEP_RUNNING, fold
-from agent_runtime_v2.runtime.planner import ScriptedPlanner, Step, validate_plan
-from agent_runtime_v2.tools.gateway import call_key
+from agent_runtime.audit.ledger import InMemoryLedger
+from agent_runtime.domain.events import EventType, InvariantError
+from agent_runtime.domain.state import STEP_PENDING, STEP_RUNNING, fold
+from agent_runtime.runtime.planner import ScriptedPlanner, Step, validate_plan
+from agent_runtime.tools.gateway import call_key
 
 RUN = "run_test"
 
@@ -156,7 +156,7 @@ def test_fence_must_increase() -> None:
 
 
 def test_plan_rejects_from_as_whole_args() -> None:
-    """v1 的踩坑：``$from`` 只能作为参数值，不能整体替换 args。"""
+    """早期实现踩过的坑：``$from`` 只能作为参数值，不能整体替换 args。"""
     bad = [Step("s1", tool="fetch_page", args={"$from": "s0", "path": "a.b"})]
     with pytest.raises(InvariantError, match=r"\$from"):
         validate_plan(bad)

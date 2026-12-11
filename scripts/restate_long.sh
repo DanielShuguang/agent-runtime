@@ -1,16 +1,16 @@
 #!/usr/bin/env bash
 # 真实 Restate 30 分钟长任务演练：发起调用，每分钟打印一次进度，
-# 完成后校验审计链。endpoint 必须已用 ARV2_RESTATE_SLOW_SECONDS 启动。
+# 完成后校验审计链。endpoint 必须已用 ARV_RESTATE_SLOW_SECONDS 启动。
 #
 # 用法：scripts/restate_long.sh [run_id] [minutes] [steps]
 # 日志：docs/reports/restate-long-30min.log
 set -uo pipefail
 
-ROOT="/mnt/e/workspace/full-stack/agent-runtime-v2"
+ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 AUDIT="/root/restate/audit.db"
 INGRESS="http://127.0.0.1:8080"
 EP="http://127.0.0.1:9080"
-PY=/root/arv2-venv/bin/python
+PY=/root/agent-runtime-venv/bin/python
 RUN_ID="${1:-run_long_30min}"
 MINUTES="${2:-30}"
 STEPS="${3:-6}"
@@ -18,7 +18,7 @@ LOG="$ROOT/docs/reports/restate-long-30min.log"
 POLL="${POLL_SECONDS:-60}"
 
 cli() {
-  ( cd "$ROOT" && PYTHONPATH="$ROOT/src" "$PY" -X utf8 -m agent_runtime_v2.cli "$@" --db "$AUDIT" )
+  ( cd "$ROOT" && PYTHONPATH="$ROOT/src" "$PY" -X utf8 -m agent_runtime.cli "$@" --db "$AUDIT" )
 }
 
 # 提取 JSON 的状态 / 事件数 / 已完成步数

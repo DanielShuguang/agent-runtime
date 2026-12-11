@@ -15,22 +15,22 @@ from typing import Any
 
 import pytest
 
-from agent_runtime_v2.audit.db import Database
-from agent_runtime_v2.audit.durable import WorkerCrash
-from agent_runtime_v2.audit.ledger import SqliteLedger
-from agent_runtime_v2.audit.side_effects import SideEffectStore
-from agent_runtime_v2.domain.events import EventType
-from agent_runtime_v2.domain.state import (
+from agent_runtime.audit.db import Database
+from agent_runtime.audit.durable import WorkerCrash
+from agent_runtime.audit.ledger import SqliteLedger
+from agent_runtime.audit.side_effects import SideEffectStore
+from agent_runtime.domain.events import EventType
+from agent_runtime.domain.state import (
     STATUS_CANCELLED,
     STATUS_COMPLETED,
     STATUS_WAITING_APPROVAL,
 )
-from agent_runtime_v2.memory.store import Fact, SqliteMemoryStore
-from agent_runtime_v2.runtime.local import LocalRuntime, RuntimeOptions
-from agent_runtime_v2.runtime.planner import ScriptedPlanner
-from agent_runtime_v2.runtime.skills import Skill, SkillLibrary
-from agent_runtime_v2.tools.gateway import Gateway, ToolSpec
-from agent_runtime_v2.tools.permissions import Role, User, UserRegistry
+from agent_runtime.memory.store import Fact, SqliteMemoryStore
+from agent_runtime.runtime.local import LocalRuntime, RuntimeOptions
+from agent_runtime.runtime.planner import ScriptedPlanner
+from agent_runtime.runtime.skills import Skill, SkillLibrary
+from agent_runtime.tools.gateway import Gateway, ToolSpec
+from agent_runtime.tools.permissions import Role, User, UserRegistry
 
 
 class Calls:

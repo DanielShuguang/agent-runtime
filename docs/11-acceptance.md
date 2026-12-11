@@ -186,6 +186,6 @@ sha256、`allowed_tools` 按角色 ∩ 可用工具、`can_approve` 要求 ≥op
 |---|---|---|
 | 真实 Restate 服务端 | 已做端到端、kill -9、审批通过/拒绝、30 分钟长跑 | 见 docs/10 §5/§6.2、[restate-e2e.log.md](reports/restate-e2e.log.md)、[restate-long-30min.log](reports/restate-long-30min.log) |
 | 长任务中途崩溃 | 已验证：run_long_crash 在 s3 中 kill -9，1934 秒完成 | 见 [restate-long-crash.log](reports/restate-long-crash.log) |
-| 真实 LLM 规划 | 配置与客户端已就绪，等待真实密钥验证 | 在 `config/llm.toml` 填密钥后跑 `arv2 llm-check`，再 `arv2 plan --llm-config config/llm.toml` |
+| 真实 LLM 规划 | 配置与客户端已就绪，等待真实密钥验证 | 在 `config/llm.toml` 填密钥后跑 `agent-runtime llm-check`，再 `agent-runtime plan --llm-config config/llm.toml` |
 | 多 worker / 多实例 | 不在范围 | 见 docs/07 边界信封 |
 | MCP 生产 server / 鉴权 | 官方参考 server 已冒烟；生产鉴权未验证 | 接企业内网 server，验证鉴权与分页 |

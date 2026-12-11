@@ -11,11 +11,11 @@ from pathlib import Path
 
 import pytest
 
-from agent_runtime_v2.audit.db import Database
-from agent_runtime_v2.audit.side_effects import SideEffectStore
-from agent_runtime_v2.tools import builtin
-from agent_runtime_v2.tools.gateway import Gateway, ToolError, ToolSpec, call_key
-from agent_runtime_v2.tools.permissions import (
+from agent_runtime.audit.db import Database
+from agent_runtime.audit.side_effects import SideEffectStore
+from agent_runtime.tools import builtin
+from agent_runtime.tools.gateway import Gateway, ToolError, ToolSpec, call_key
+from agent_runtime.tools.permissions import (
     READ_ONLY_TOOLS,
     Role,
     User,
@@ -205,8 +205,8 @@ def test_summarize_is_extractive_and_truncates() -> None:
 def test_send_email_writes_deterministic_outbox(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.delenv("ARV2_SMTP_HOST", raising=False)
-    monkeypatch.setenv("ARV2_OUTBOX_DIR", str(tmp_path))
+    monkeypatch.delenv("ARV_SMTP_HOST", raising=False)
+    monkeypatch.setenv("ARV_OUTBOX_DIR", str(tmp_path))
     first = asyncio.run(builtin.send_email("a@example.com", "正文", subject="S"))
     second = asyncio.run(builtin.send_email("a@example.com", "正文", subject="S"))
     assert first["external_id"] == second["external_id"]

@@ -19,11 +19,11 @@ import time
 from pathlib import Path
 from typing import Any
 
-from agent_runtime_v2.audit.db import Database
-from agent_runtime_v2.audit.ledger import SqliteLedger
-from agent_runtime_v2.runtime.local import LocalRuntime, RuntimeOptions
-from agent_runtime_v2.runtime.planner import Plan, Step
-from agent_runtime_v2.tools.gateway import Gateway, ToolSpec
+from agent_runtime.audit.db import Database
+from agent_runtime.audit.ledger import SqliteLedger
+from agent_runtime.runtime.local import LocalRuntime, RuntimeOptions
+from agent_runtime.runtime.planner import Plan, Step
+from agent_runtime.tools.gateway import Gateway, ToolSpec
 
 
 class SlowPlanner:
@@ -55,7 +55,7 @@ def build_gateway() -> Gateway:
 
 async def main_async(args: argparse.Namespace) -> int:
     total = args.minutes * 60
-    workdir = Path(tempfile.mkdtemp(prefix="arv2-long-"))
+    workdir = Path(tempfile.mkdtemp(prefix="agent-runtime-long-"))
     db = Database(f"sqlite:///{workdir / 'long.db'}")
     runtime = LocalRuntime(
         db,

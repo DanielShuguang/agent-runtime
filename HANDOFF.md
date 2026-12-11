@@ -1,92 +1,90 @@
-# HANDOFF —— 从这里继续
+# 交接说明
 
-> 给"切到本目录继续开发的 agent 会话"看的。读完它 + `docs/00-overview.md` + `docs/09-dev-plan.md`
-> + `docs/11-acceptance.md` 就能接手，不需要读历史对话。
+> 最后更新：2026-12-11。项目已从零实现并完成全量代码审查，可直接接手。
 
-## 你看到的是什么
+## 当前状态
 
-一个**已实现的 MVP**（不是骨架了）：本地 durable 内核 + 审计哈希链 + 工具网关 / MCP / 技能包 +
-长期记忆 + 审批闸门 + 评测矩阵，全部有测试与演练脚本。六条需求逐条证据在 `docs/11-acceptance.md`。
-
-骨架阶段（2026-12-10 上午）的契约测试 14 项仍在，现全量测试约 180 项（数字以 README 为准）。
-**Restate 适配层已写、未连真实服务端**；`LLMPlanner` 已写、未接真实模型。这两件是接手后最值得先做的事。
-
-## 项目要解决什么（一句话）
-
-让 Agent 连续跑 30 分钟以上：不丢上下文、不重复副作用、不越权，且能横向对比模型与 Harness。
-
-**边界信封（不能超，超了就是另一个项目）**：≤50 用户、单组织、≤10 工具或 ≤3 个 MCP server、
-单任务 ≤100 步且 ≤2 小时、日任务 ≤2000、单实例（1 个 Restate + 1 个 worker + 1 张审计库）。
-
-## 现状（2026-12-10 夜）
-
-| 层 | 状态 | 入口 |
-|---|---|---|
-| 事件模型与状态投影 | 完成 | `domain/events.py`、`domain/state.py` |
-| 审计账本（SQLite、哈希链、重建） | 完成 | `audit/ledger.py`、`audit/db.py` |
-| 本地 durable 内核（journal/signal） | 完成 | `audit/durable.py` |
-| 工具网关 + 内置工具 + 权限 | 完成 | `tools/gateway.py`、`tools/builtin.py`、`tools/permissions.py` |
-| MCP 客户端与适配 | 完成（假 server 验证） | `tools/mcp.py` |
-| 技能包 | 完成 | `runtime/skills.py` |
-| 长期记忆 | 完成 | `memory/store.py` |
-| 审批闸门 | 完成 | `runtime/gates.py` |
-| 编排 + 本地运行时 | 完成 | `runtime/workflows.py`、`runtime/local.py` |
-| Restate 适配层 | 代码完成，**未连服务端** | `runtime/restate_app.py` |
-| LLM 规划器 | 完成，**未接真实模型** | `runtime/planner.py` |
-| 评测与对比 | 完成 | `eval/`、`scripts/bench_matrix.py` |
-| CLI | 完成 | `cli.py` |
-
-## 环境事实（本机，2026-12-10 核实）
-
-| 项 | 值 |
+| 项 | 事实 |
 |---|---|
-| OS | Windows 11 |
-| Shell | PowerShell 7.7.1（**本 harness 的 `bash` 工具实际执行 PowerShell**，用 Windows 路径；无 heredoc） |
-| Python | 3.14.7；`.venv` 已建，`restate-sdk==1.6.0` 已装 |
-| WSL | 有 Ubuntu（`wsl -l -q` 可见） |
-| Docker | **未安装** |
-| Restate | 无 Windows 二进制 → 服务端需 WSL；本会话未启动 |
-| 项目根 | `E:\workspace\full-stack\agent-runtime-v2` |
-| v1 参考实现 | `E:\workspace\full-stack\agent-runtime` |
+| 分支 | `feat/agent-runtime-mvp` |
+| 测试 | 全量通过（`pytest -o addopts="" -q`），ruff 全绿 |
+| 本地内核 | 可用：崩溃恢复、审批、幂等、审计、长期记忆、技能包 |
+| Restate | 真实服务端 1.8.1 已验证：5 步、kill -9、审批通过/拒绝、30 分钟长跑、长任务中途崩溃 |
+| 模型 | 支持任意 OpenAI 兼容接口；默认不配置，用确定性计划器 |
+| 已知边界 | 单实例；配额仅步数强制执行；工具超时未知态；MCP 默认不强制审批 |
 
-## 怎么验证（三条命令）
+## 第一次运行
 
-```powershell
-.\.venv\Scripts\python.exe -m pytest -q -o addopts=""
-.\.venv\Scripts\python.exe -m ruff check src tests scripts
-.\.venv\Scripts\python.exe -X utf8 -m agent_runtime_v2.cli doctor
+```bash
+bash scripts/bootstrap.sh        # Windows: pwsh scripts/bootstrap.ps1
+agent-runtime doctor --check-restate
+agent-runtime useradd --name 演示用户 --role operator --db .data/demo.db \
+    --users-file .data/users.json          # 记下一次性 token
+agent-runtime run "Python 官方教程 入门" --token <token> \
+    --db .data/demo.db --users-file .data/users.json
+agent-runtime verify <run_id>
 ```
 
-注意 `pytest` 的 `addopts` 里已有 `-q`，再叠 `-q` 不打印汇总，用 `-o addopts=""` 覆盖；
-`-o addopts=""` 后仍可加 `-q`。
+不装依赖也可以：
 
-## 必须遵守的约定（违反会破坏第 4、5、6 条需求）
+```bash
+PYTHONPATH=src python -m agent_runtime.cli plan "演示任务"
+```
 
-1. **执行真相与审计真相分离**：durable journal 负责"发没发出去"，审计库负责"谁批准了什么"。
-   两者不能都是权威，否则就是 dual-write。见 `docs/03-restate-mapping.md`。
-2. **工具调用只走 `tools/gateway.py`**，任何模块不得直接 `await tool()`。幂等键必须确定性
-   （`call_key(run_id, step_id, tool, canonical_args)`）。
-3. **审计事件只在 durable 回调里 append**（`record_once`），崩溃重放不得重复记账。
-4. **`domain/` 纯函数、零 IO**：`fold(events)` 必须可离线重算，这是评测与调试的基础。
-5. **中文优先**：文档、注释、提示词、提交信息都是中文；测试名可用英文。
-6. **副作用工具必须登记 `side_effect=True`**，并在副作用落库后立刻写 `side_effects` 表。
+## 接手先看什么
 
-## 接手后最值得先做的三件事
+1. `README.md`：能力、配置、命令。
+2. `docs/02-event-model.md`：事件与 I1–I8 不变量，改任何写入逻辑前必读。
+3. `docs/13-code-review.md`：审查发现、已修项与残余风险。
+4. `docs/11-acceptance.md`：六条需求各自的复现命令与“什么情况下不成立”。
 
-1. 在 WSL 起 Restate，按 `docs/10-restate-adapter.md` §7 注册端点，跑通 `AgentRun`；
-   然后做一次真实 `kill -9` 演练（`scripts/crash-drill.ps1` 已能跑本地的进程崩溃测试，可作对照）。
-2. 给 `LLMPlanner` 注入真实模型回调，用 `scripts/bench_matrix.py` 的同一任务集做
-   "脚本规划器 vs 模型规划器"对比；报告口径见 `docs/05-benchmark.md`。
-3. 把 30 分钟证据从本地内核搬到 Restate 服务端（`scripts/long_task.py` 的流程可复用）。
+## 关键路径
 
-## 常见坑（都踩过）
+| 想改什么 | 文件 |
+|---|---|
+| 事件类型/摘要 | `src/agent_runtime/domain/events.py` |
+| 折叠与不变量 | `src/agent_runtime/domain/state.py` |
+| 账本/写入期校验 | `src/agent_runtime/audit/ledger.py` |
+| journal/信号 | `src/agent_runtime/audit/durable.py` |
+| 执行流程 | `src/agent_runtime/runtime/workflows.py` |
+| 单步与 `$from` | `src/agent_runtime/runtime/steps.py` |
+| 审批 | `src/agent_runtime/runtime/gates.py` |
+| 本地内核 | `src/agent_runtime/runtime/local.py` |
+| Restate 适配 | `src/agent_runtime/runtime/restate_app.py` |
+| 工具网关/权限 | `src/agent_runtime/tools/gateway.py`、`permissions.py` |
+| 内置工具安全 | `src/agent_runtime/tools/builtin.py` |
+| MCP | `src/agent_runtime/tools/mcp.py` |
+| 长期记忆 | `src/agent_runtime/memory/store.py` |
+| 技能包 | `src/agent_runtime/runtime/skills.py` |
+| 评测 | `src/agent_runtime/eval/` |
+| CLI | `src/agent_runtime/cli.py` |
 
-- 工具参数必须是"参数名 → 值"的字典，`{"$from": ...}` 只能作为某个参数的值。
-- 崩溃注入点要在副作用真正发生之后、结果落账之前；放错会假通过（v1 踩过）。
-- `Gateway` 是 `@dataclass(slots=True)`：不能给实例赋值方法，崩溃注入用子类覆写 `invoke`。
-- `LocalRuntime.close()` 会关闭共享 `Database`，批量循环里别每条 run 后 close。
-- `RunState.pending_approval` 是 property（返回 step_id 字符串），不要当函数调用。
-- `state.results` 以 call_key 为键；`step.result` 来自 `step.completed` 的 payload。
-- `ruff --fix` 会删掉"已导入但尚未使用"的符号，先写代码再整理导入。
-- PowerShell 里跑带中文的 `python -c` 容易因引号/编码炸；改文件用编辑工具，别用内联脚本。
-- 读中文控制台输出加 `-X utf8`；文件本身是 UTF-8，花屏只是显示问题。
+## 已验证的关键行为
+
+- 子进程在邮件副作用写库后 `os._exit(17)`：恢复后 completed、外部发信 0 次、
+  s4 `deduped=True`（`tests/test_runtime.py`）。
+- 账本写入期拒绝 I4/I5/I7/I8，非法事件不会落盘（`tests/test_contracts.py`、
+  `tests/test_hardening.py`）。
+- 真实 Restate：`run_restate_5`（17 事件）、`run_long_30min2`（1815 秒）、
+  `run_long_crash`（1934 秒恢复）、审批 `run_hardening_1/3`。
+- 30 分钟 4 并发 soak：42,072 run、0 失败（`docs/reports/soak-30min.json`）。
+
+## 踩坑清单
+
+- **Windows 控制台 GBK**：中文输出加 `-X utf8`；文档与源码统一 UTF-8。
+- **PowerShell 没有 heredoc**：多行脚本写进 `.ps1`/`.sh` 再执行，不要在命令行拼引号。
+- **WSL 与 Windows 端口互不可达**：Restate 与 endpoint 放在同一侧；`localhost`
+  转发取决于 WSL 版本。
+- **SQLite 文件锁**：不要在 `/mnt/c` 上跑并发写；批量循环不要每次 `close()` 共享
+  `Database`。
+- **Restate 重放**：控制流只能由 journal 决定，账本只做幂等补记；否则报
+  `570 code paths mismatch`。
+- **Restate 注册**：HTTP/1.1 endpoint 必须 `"use_http_11": true`。
+- **崩溃注入点**：必须在副作用真正发生之后、结果落账之前，否则测试假通过。
+- **ruff --fix**：会删掉“已导入但尚未使用”的符号，改代码后先补全再跑。
+
+## 提交习惯
+
+- 提交信息用中文，`type(scope): 摘要`；正文写“改了什么/为什么/怎么验证”。
+- 每轮改动先跑 `bash scripts/dev.sh`，再提交。
+- 不提交 `.env`、`.data/`、`config/llm.toml`。

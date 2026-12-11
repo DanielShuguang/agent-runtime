@@ -84,8 +84,8 @@ class HarnessAdapter(Protocol):
 
 ## 交付物（当前版本）
 
-1. `src/agent_runtime_v2/eval/datasets.py`：30 条离线任务（8 短 / 8 长 / 5 审批 / 5 易崩 / 4 对抗）
-2. `src/agent_runtime_v2/eval/local_adapter.py`：本地 harness 适配器（离线假工具 + 临时审计库）
+1. `src/agent_runtime/eval/datasets.py`：30 条离线任务（8 短 / 8 长 / 5 审批 / 5 易崩 / 4 对抗）
+2. `src/agent_runtime/eval/local_adapter.py`：本地 harness 适配器（离线假工具 + 临时审计库）
 3. `scripts/bench_matrix.py`：一条命令跑对比矩阵，输出 Markdown
 4. `docs/benchmark-report.md`：脚本生成的报告（含环境、口径、限制，不手改数字）
 

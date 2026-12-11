@@ -4,7 +4,7 @@
 > 每一轮的固定流程：**实现 → 跑测试与 ruff → 独立审查 → 修复 → git 提交**。
 > 所有文档、注释、提交信息使用中文；代码标识符保持英文。
 >
-> 基线：2026-12-10 骨架已通过 14 个契约测试（提交 `87e8a12`）。
+> 基线：2026-12-10 已完成 14 个契约测试（提交 `87e8a12`），此后按 R1–R11 完成全部实现。
 > 停止条件：完成全部 R1–R10，或到达用户约定的 8:30。
 
 ## 总览
@@ -101,7 +101,7 @@ class UserRegistry:
 3. 是否违反 `docs/03` 的四条红线（双写、闭包捕获可变状态、审计只在 durable 回调写）。
 4. 是否引入第三方依赖（本项目坚持标准库优先；确需依赖必须写进 `pyproject.toml` 并说明）。
 5. `pytest` 全绿、`ruff check src tests` 无告警；CLI 冒烟命令可跑。
-6. 文档中的状态（骨架/已实现）与实际一致，不夸大。
+6. 文档中的状态（规划/已实现）与实际一致，不夸大。
 
 ## 风险与降级
 
@@ -126,7 +126,7 @@ class UserRegistry:
 | R9 | 技能包、长任务、并发与 30 分钟 soak | 已完成并提交（2078325） | `tests/test_skills.py`（26 项）、`tests/test_concurrency.py`（2 项）、soak/长跑报告 |
 | R7+ | 可替换 harness 对比矩阵 | 已完成并提交（bb80b3f） | `scripts/bench_matrix.py`、`docs/benchmark-report.md` |
 | R10 | 文档、验收报告、Restate 说明 | 已完成（本文档、README、HANDOFF、docs/11） | — |
-| R11 | 真实模型接入（配置模板 + 标准库客户端 + `llm-check`） | 已完成并提交 | `config/llm.example.toml`、`src/agent_runtime_v2/llm.py`、`tests/test_llm.py`（7 项） |
+| R11 | 真实模型接入（配置模板 + 标准库客户端 + `llm-check`） | 已完成并提交 | `config/llm.example.toml`、`src/agent_runtime/llm.py`、`tests/test_llm.py`（7 项） |
 
 当前全量：184 个测试通过，`ruff check src tests scripts` 全绿（2026-12-11）。
 Restate 已补真实端到端、kill -9、审批、30 分钟长跑与长任务中途崩溃；真实模型只剩

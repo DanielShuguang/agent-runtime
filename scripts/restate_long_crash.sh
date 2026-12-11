@@ -4,15 +4,15 @@
 #   由 Restate 从 journal 重放剩余步骤 → 校验完成、链完整。
 #
 # 用法：scripts/restate_long_crash.sh [run_id] [minutes] [steps] [kill_after_seconds]
-# 要求 endpoint 已用 ARV2_RESTATE_SLOW_SECONDS/ARV2_RESTATE_SLOW_STEPS 启动，
+# 要求 endpoint 已用 ARV_RESTATE_SLOW_SECONDS/ARV_RESTATE_SLOW_STEPS 启动，
 # 且时间足以覆盖整个长任务。
 set -uo pipefail
 
-ROOT="/mnt/e/workspace/full-stack/agent-runtime-v2"
+ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 AUDIT="/root/restate/audit.db"
 INGRESS="http://127.0.0.1:8080"
 EP="http://127.0.0.1:9080"
-PY=/root/arv2-venv/bin/python
+PY=/root/agent-runtime-venv/bin/python
 RUN_ID="${1:-run_long_crash}"
 MINUTES="${2:-30}"
 STEPS="${3:-6}"
@@ -21,12 +21,12 @@ LOG="$ROOT/docs/reports/restate-long-crash.log"
 SLOW_SECONDS="${SLOW_SECONDS:-300}"
 
 cli() {
-  ( cd "$ROOT" && PYTHONPATH="$ROOT/src" "$PY" -X utf8 -m agent_runtime_v2.cli "$@" --db "$AUDIT" )
+  ( cd "$ROOT" && PYTHONPATH="$ROOT/src" "$PY" -X utf8 -m agent_runtime.cli "$@" --db "$AUDIT" )
 }
 
 start_endpoint() {
-  ( cd "$ROOT" && ARV2_DATABASE_URL="sqlite:///$AUDIT" \
-      ARV2_RESTATE_SLOW_SECONDS="$SLOW_SECONDS" ARV2_RESTATE_SLOW_STEPS="$STEPS" \
+  ( cd "$ROOT" && ARV_DATABASE_URL="sqlite:///$AUDIT" \
+      ARV_RESTATE_SLOW_SECONDS="$SLOW_SECONDS" ARV_RESTATE_SLOW_STEPS="$STEPS" \
       setsid nohup "$PY" -X utf8 scripts/restate_serve.py --host 127.0.0.1 --port 9080 \
       --db "$AUDIT" --log-level warning >> /root/restate/endpoint.log 2>&1 < /dev/null & )
 }

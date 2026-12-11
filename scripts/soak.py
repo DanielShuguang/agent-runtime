@@ -21,10 +21,10 @@ import time
 from pathlib import Path
 from typing import Any
 
-from agent_runtime_v2.audit.db import Database
-from agent_runtime_v2.audit.ledger import SqliteLedger
-from agent_runtime_v2.runtime.local import LocalRuntime, RuntimeOptions
-from agent_runtime_v2.tools.gateway import Gateway, ToolSpec
+from agent_runtime.audit.db import Database
+from agent_runtime.audit.ledger import SqliteLedger
+from agent_runtime.runtime.local import LocalRuntime, RuntimeOptions
+from agent_runtime.tools.gateway import Gateway, ToolSpec
 
 
 def build_gateway() -> Gateway:
@@ -44,7 +44,7 @@ class OneStepPlanner:
     """只有一步搜索的计划，保证单次迭代足够短、样本量足够大。"""
 
     def plan(self, task: str, *, user_id: str = ""):
-        from agent_runtime_v2.runtime.planner import Plan, Step
+        from agent_runtime.runtime.planner import Plan, Step
 
         return Plan(steps=[Step("s1", tool="web_search", args={"query": task})])
 
@@ -97,7 +97,7 @@ def percentile(values: list[float], ratio: float) -> float:
 
 
 async def main_async(args: argparse.Namespace) -> int:
-    workdir = Path(tempfile.mkdtemp(prefix="arv2-soak-"))
+    workdir = Path(tempfile.mkdtemp(prefix="agent-runtime-soak-"))
     db_path = workdir / "soak.db"
     deadline = time.monotonic() + args.duration
     started = time.perf_counter()

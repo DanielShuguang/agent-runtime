@@ -9,7 +9,7 @@ from pathlib import Path
 
 import pytest
 
-from agent_runtime_v2.runtime.skills import (
+from agent_runtime.runtime.skills import (
     MAX_DESCRIPTION_CHARS,
     MAX_PROMPT_INSTRUCTIONS_CHARS,
     Skill,
@@ -308,7 +308,7 @@ def test_prompt_block_truncates_instructions() -> None:
 
 def test_default_skills_dir_prefers_env(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     custom = tmp_path / "custom-skills"
-    monkeypatch.setenv("ARV2_SKILLS_DIR", str(custom))
+    monkeypatch.setenv("ARV_SKILLS_DIR", str(custom))
 
     assert default_skills_dir() == custom
 
@@ -316,7 +316,7 @@ def test_default_skills_dir_prefers_env(monkeypatch: pytest.MonkeyPatch, tmp_pat
 def test_default_skills_dir_falls_back_to_cwd(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
-    monkeypatch.delenv("ARV2_SKILLS_DIR", raising=False)
+    monkeypatch.delenv("ARV_SKILLS_DIR", raising=False)
     monkeypatch.chdir(tmp_path)
 
     assert default_skills_dir().resolve() == (tmp_path / "skills").resolve()

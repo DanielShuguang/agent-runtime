@@ -11,7 +11,7 @@ from typing import Any
 
 import pytest
 
-from agent_runtime_v2.eval.datasets import (
+from agent_runtime.eval.datasets import (
     ADVERSARIAL_TASKS,
     ALL_TASKS,
     APPROVAL_TASKS,
@@ -19,7 +19,7 @@ from agent_runtime_v2.eval.datasets import (
     LONG_TASKS,
     SHORT_TASKS,
 )
-from agent_runtime_v2.eval.runner import (
+from agent_runtime.eval.runner import (
     AdapterError,
     RunResult,
     Task,
@@ -27,7 +27,7 @@ from agent_runtime_v2.eval.runner import (
     summarize,
     to_markdown,
 )
-from agent_runtime_v2.eval.scorers import (
+from agent_runtime.eval.scorers import (
     composite,
     exact_match,
     llm_judge,

@@ -21,10 +21,10 @@ import tempfile
 from datetime import datetime
 from pathlib import Path
 
-from agent_runtime_v2.eval.datasets import ALL_TASKS
-from agent_runtime_v2.eval.local_adapter import LocalHarnessAdapter, offline_tool_specs
-from agent_runtime_v2.eval.runner import compare, summarize, to_markdown
-from agent_runtime_v2.runtime.planner import ScriptedPlanner
+from agent_runtime.eval.datasets import ALL_TASKS
+from agent_runtime.eval.local_adapter import LocalHarnessAdapter, offline_tool_specs
+from agent_runtime.eval.runner import compare, summarize, to_markdown
+from agent_runtime.runtime.planner import ScriptedPlanner
 
 
 def build_adapters(workdir: Path) -> list:
@@ -79,7 +79,7 @@ def main(argv: list[str] | None = None) -> int:
             return 2
         tasks = tasks[: args.limit]
 
-    with tempfile.TemporaryDirectory(prefix="arv2-matrix-") as tmp:
+    with tempfile.TemporaryDirectory(prefix="agent-runtime-matrix-") as tmp:
         adapters = build_adapters(Path(tmp))
         rows = asyncio.run(
             compare(tasks, adapters, repeats=args.repeats, concurrency=4, seed=7)

@@ -9,17 +9,17 @@
 #       /root/restate/last-crash-run 保存 run_id，供后续检查。
 set -uo pipefail
 
-ROOT="/mnt/e/workspace/full-stack/agent-runtime-v2"
+ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 AUDIT="/root/restate/audit.db"
 INGRESS="http://127.0.0.1:8080"
 EP="http://127.0.0.1:9080"
-PY=/root/arv2-venv/bin/python
+PY=/root/agent-runtime-venv/bin/python
 RUN_ID="run_crash_$(date +%s)"
 TASK="Restate 崩溃恢复演练：介绍 durable execution"
 OUTBOX="$ROOT/.data/outbox"
 
 start_endpoint() {
-  ( cd "$ROOT" && ARV2_DATABASE_URL="sqlite:///$AUDIT" setsid nohup \
+  ( cd "$ROOT" && ARV_DATABASE_URL="sqlite:///$AUDIT" setsid nohup \
       "$PY" -X utf8 scripts/restate_serve.py --host 127.0.0.1 --port 9080 \
       --db "$AUDIT" --log-level warning >> /root/restate/endpoint.log 2>&1 < /dev/null & )
 }
@@ -37,7 +37,7 @@ wait_endpoint() {
 }
 
 cli() {
-  ( cd "$ROOT" && PYTHONPATH="$ROOT/src" "$PY" -X utf8 -m agent_runtime_v2.cli "$@" --db "$AUDIT" )
+  ( cd "$ROOT" && PYTHONPATH="$ROOT/src" "$PY" -X utf8 -m agent_runtime.cli "$@" --db "$AUDIT" )
 }
 
 before=$(ls "$OUTBOX" 2>/dev/null | wc -l)

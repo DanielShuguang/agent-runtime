@@ -11,8 +11,8 @@ from typing import Any
 
 import pytest
 
-from agent_runtime_v2.domain.events import InvariantError
-from agent_runtime_v2.runtime.planner import (
+from agent_runtime.domain.events import InvariantError
+from agent_runtime.runtime.planner import (
     LLMPlanner,
     Plan,
     PlanRejected,
@@ -81,7 +81,7 @@ def test_plan_parses_fenced_json_and_metadata() -> None:
     plan = planner.plan("调研 MCP", user_id="u_1")
 
     assert plan.model == "llm:qwen-max"
-    assert plan.harness == "agent-runtime-v2"
+    assert plan.harness == "agent-runtime"
     assert [step.step_id for step in plan.steps] == ["s1", "s2", "s3"]
     assert plan.steps[0].tool == "web_search"
     assert plan.steps[0].args == {"query": "调研 MCP"}
@@ -239,7 +239,7 @@ def test_revise_success_keeps_completed_step() -> None:
     )
 
     assert revised.model == "llm:m"
-    assert revised.harness == "agent-runtime-v2"
+    assert revised.harness == "agent-runtime"
     assert revised.steps[0] == OLD_STEPS[0]
     assert revised.steps[1].tool == "fetch_page"
     assert llm.calls == 1

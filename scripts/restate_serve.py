@@ -47,11 +47,11 @@ def main(argv: list[str] | None = None) -> int:
     else:
         db_path = raw_db
     # 必须在导入 app 之前设置，build_deps 会读 Config.from_env()。
-    os.environ["ARV2_DATABASE_URL"] = db_path
+    os.environ["ARV_DATABASE_URL"] = db_path
 
     import uvicorn
 
-    from agent_runtime_v2.runtime.restate_app import app
+    from agent_runtime.runtime.restate_app import app
 
     if app is None:  # pragma: no cover - 未安装 restate 时
         print("错误：未安装 restate-sdk，无法托管 endpoint（pip install -e '.[restate]'）")

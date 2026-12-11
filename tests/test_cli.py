@@ -6,9 +6,9 @@ import json
 
 import pytest
 
-from agent_runtime_v2.cli import main
-from agent_runtime_v2.tools import builtin
-from agent_runtime_v2.tools.permissions import UserRegistry
+from agent_runtime.cli import main
+from agent_runtime.tools import builtin
+from agent_runtime.tools.permissions import UserRegistry
 
 
 def _fake_http_get(url: str, *, timeout: float = 15.0) -> str:
@@ -28,7 +28,7 @@ def _fake_http_get(url: str, *, timeout: float = 15.0) -> str:
 @pytest.fixture
 def offline(monkeypatch, tmp_path):
     monkeypatch.setattr(builtin, "_http_get", _fake_http_get)
-    monkeypatch.setenv("ARV2_OUTBOX_DIR", str(tmp_path / "outbox"))
+    monkeypatch.setenv("ARV_OUTBOX_DIR", str(tmp_path / "outbox"))
     return tmp_path
 
 
@@ -126,7 +126,7 @@ def test_useradd_prints_token_once_and_file_has_no_plaintext(tmp_path, capsys):
 
     assert rc == 0
     assert username.startswith("user_")
-    assert token.startswith("arv2_"), "固定前缀避免令牌以 - 开头被 argparse 当成选项"
+    assert token.startswith("agent-runtime_"), "固定前缀避免令牌以 - 开头被 argparse 当成选项"
     assert len(token) >= 20
     assert "只显示这一次" in out
     raw = users_file.read_text(encoding="utf-8")
@@ -139,7 +139,7 @@ def test_useradd_prints_token_once_and_file_has_no_plaintext(tmp_path, capsys):
 
 def test_env_users_file_override(tmp_path, capsys, monkeypatch):
     env_file = tmp_path / "env_users.json"
-    monkeypatch.setenv("ARV2_USERS_FILE", str(env_file))
+    monkeypatch.setenv("ARV_USERS_FILE", str(env_file))
     rc = main(["useradd", "--name", "环境用户", "--role", "viewer", "--db", str(tmp_path / "audit.db")])
     assert rc == 0
     assert env_file.exists()

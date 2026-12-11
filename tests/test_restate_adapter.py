@@ -19,24 +19,24 @@ from typing import Any
 import pytest
 
 pytest.importorskip("restate")
-pytest.importorskip("agent_runtime_v2.runtime.restate_app")
+pytest.importorskip("agent_runtime.runtime.restate_app")
 
-from agent_runtime_v2.audit.db import Database
-from agent_runtime_v2.audit.durable import WorkerCrash
-from agent_runtime_v2.audit.ledger import SqliteLedger
-from agent_runtime_v2.audit.side_effects import SideEffectStore
-from agent_runtime_v2.config import Config
-from agent_runtime_v2.domain.events import EventType
-from agent_runtime_v2.runtime import restate_app
-from agent_runtime_v2.runtime.planner import ScriptedPlanner
-from agent_runtime_v2.runtime.restate_app import (
+from agent_runtime.audit.db import Database
+from agent_runtime.audit.durable import WorkerCrash
+from agent_runtime.audit.ledger import SqliteLedger
+from agent_runtime.audit.side_effects import SideEffectStore
+from agent_runtime.config import Config
+from agent_runtime.domain.events import EventType
+from agent_runtime.runtime import restate_app
+from agent_runtime.runtime.planner import ScriptedPlanner
+from agent_runtime.runtime.restate_app import (
     RestateDurableContext,
     build_deps,
     run_agent_restate,
 )
-from agent_runtime_v2.runtime.workflows import RunRequest, RuntimeDeps
-from agent_runtime_v2.tools.builtin import BUILTIN_TOOLS
-from agent_runtime_v2.tools.gateway import Gateway, ToolSpec
+from agent_runtime.runtime.workflows import RunRequest, RuntimeDeps
+from agent_runtime.tools.builtin import BUILTIN_TOOLS
+from agent_runtime.tools.gateway import Gateway, ToolSpec
 
 
 class FakePromise:

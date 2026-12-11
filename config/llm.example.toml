@@ -4,9 +4,9 @@
 #  用法：
 #    1. 复制本文件为 config/llm.toml（已被 .gitignore 忽略，不会提交）
 #    2. 填入 base_url、api_key、model
-#    3. 自检：.venv\Scripts\python.exe -m agent_runtime_v2.cli llm-check
-#    4. 用真模型规划：arv2 plan --llm-config config/llm.toml
-#                   arv2 run "<任务>" --token <token> --llm-config config/llm.toml
+#    3. 自检：.venv\Scripts\python.exe -m agent_runtime.cli llm-check
+#    4. 用真模型规划：agent-runtime plan --llm-config config/llm.toml
+#                   agent-runtime run "<任务>" --token <token> --llm-config config/llm.toml
 #
 #  常见供应商的 base_url（都要带 /v1）：
 #    DeepSeek   https://api.deepseek.com/v1         model = "deepseek-chat"

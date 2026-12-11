@@ -7,8 +7,8 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from agent_runtime_v2.audit.db import Database
-from agent_runtime_v2.memory.store import MAX_RECALL_LIMIT, Fact, SqliteMemoryStore
+from agent_runtime.audit.db import Database
+from agent_runtime.memory.store import MAX_RECALL_LIMIT, Fact, SqliteMemoryStore
 
 
 def _store(tmp_path: Path) -> SqliteMemoryStore:
@@ -65,8 +65,8 @@ def test_memory_is_isolated_by_user_and_org(tmp_path: Path) -> None:
 
 def test_forget_removes_fact(tmp_path: Path) -> None:
     store = _store(tmp_path)
-    store.remember("org_1", "u_a", Fact("k1", "v1"))
-    store.remember("org_1", "u_a", Fact("k2", "v2"))
+    store.remember("org_1", "u_a", Fact("k1", "甲"))
+    store.remember("org_1", "u_a", Fact("k2", "乙"))
 
     store.forget("org_1", "u_a", "k1")
     assert [f.key for f in store.recall("org_1", "u_a")] == ["k2"]
@@ -156,7 +156,7 @@ def test_format_for_prompt_empty_truncated_and_limited(tmp_path: Path) -> None:
 
 def test_export_user_contains_own_data_only(tmp_path: Path) -> None:
     store = _store(tmp_path)
-    store.remember("org_1", "u_a", Fact("k1", "v1", tags=("t1",), confidence=0.8))
+    store.remember("org_1", "u_a", Fact("k1", "甲", tags=("t1",), confidence=0.8))
     store.remember_episode("org_1", "u_a", "run_1", "摘要一")
     store.remember("org_1", "u_b", Fact("k9", "别人的值"))
     store.remember_episode("org_1", "u_b", "run_9", "别人的摘要")
@@ -173,13 +173,13 @@ def test_export_user_contains_own_data_only(tmp_path: Path) -> None:
 def test_memory_persists_across_reopen(tmp_path: Path) -> None:
     url = f"sqlite:///{tmp_path / 'm.db'}"
     first = SqliteMemoryStore(Database(url))
-    first.remember("org_1", "u_a", Fact("k1", "v1", tags=("persist",)))
+    first.remember("org_1", "u_a", Fact("k1", "甲", tags=("persist",)))
     first.remember_episode("org_1", "u_a", "run_1", "摘要")
     first.db.close()
 
     second = SqliteMemoryStore(Database(url))
     facts = second.recall("org_1", "u_a")
-    assert [fact.value for fact in facts] == ["v1"]
+    assert [fact.value for fact in facts] == ["甲"]
     assert facts[0].tags == ("persist",)
     assert [item["summary"] for item in second.recall_episodes("org_1", "u_a")] == ["摘要"]
     second.db.close()

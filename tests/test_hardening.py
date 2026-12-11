@@ -15,17 +15,17 @@ from urllib.error import HTTPError
 
 import pytest
 
-from agent_runtime_v2.audit.db import Database
-from agent_runtime_v2.audit.durable import LocalDurableContext
-from agent_runtime_v2.audit.ledger import InMemoryLedger, SqliteLedger
-from agent_runtime_v2.domain.events import EventType, InvariantError
-from agent_runtime_v2.domain.state import STATUS_COMPLETED
-from agent_runtime_v2.llm import LLMCallError, LLMConfig, OpenAICompatibleClient, load_llm_config
-from agent_runtime_v2.runtime.local import LocalRuntime
-from agent_runtime_v2.runtime.planner import Plan, Step, validate_plan
-from agent_runtime_v2.tools import builtin
-from agent_runtime_v2.tools.gateway import Gateway, ToolSpec
-from agent_runtime_v2.tools.permissions import Role, User, UserRegistry
+from agent_runtime.audit.db import Database
+from agent_runtime.audit.durable import LocalDurableContext
+from agent_runtime.audit.ledger import InMemoryLedger, SqliteLedger
+from agent_runtime.domain.events import EventType, InvariantError
+from agent_runtime.domain.state import STATUS_COMPLETED
+from agent_runtime.llm import LLMCallError, LLMConfig, OpenAICompatibleClient, load_llm_config
+from agent_runtime.runtime.local import LocalRuntime
+from agent_runtime.runtime.planner import Plan, Step, validate_plan
+from agent_runtime.tools import builtin
+from agent_runtime.tools.gateway import Gateway, ToolSpec
+from agent_runtime.tools.permissions import Role, User, UserRegistry
 
 
 def _insert_run(cur, run_id: str) -> None:
@@ -174,7 +174,7 @@ def test_send_email_smtp_encodes_chinese_subject(monkeypatch: pytest.MonkeyPatch
         def send_message(self, message: EmailMessage) -> None:
             captured["message"] = message
 
-    monkeypatch.setenv("ARV2_SMTP_HOST", "smtp.example.com")
+    monkeypatch.setenv("ARV_SMTP_HOST", "smtp.example.com")
     monkeypatch.setattr(builtin.smtplib, "SMTP", FakeSMTP)
     out = asyncio.run(builtin.send_email("a@b.com", "中文正文", subject="中文主题"))
     assert out["mode"] == "smtp"
@@ -190,12 +190,12 @@ def test_email_external_id_resists_pipe_collision() -> None:
 
 
 def test_mcp_subprocess_env_does_not_inherit_secrets(monkeypatch: pytest.MonkeyPatch) -> None:
-    from agent_runtime_v2.tools import mcp
+    from agent_runtime.tools import mcp
 
-    monkeypatch.setenv("ARV2_SMTP_PASSWORD", "smtp-secret")
+    monkeypatch.setenv("ARV_SMTP_PASSWORD", "smtp-secret")
     monkeypatch.setenv("OPENAI_API_KEY", "sk-secret")
     env = mcp._subprocess_env({"MCP_ALLOWED": "1"})
-    assert "ARV2_SMTP_PASSWORD" not in env
+    assert "ARV_SMTP_PASSWORD" not in env
     assert "OPENAI_API_KEY" not in env
     assert env["MCP_ALLOWED"] == "1"
     assert "PATH" in env
@@ -229,7 +229,7 @@ def test_llm_http_error_body_is_redacted(monkeypatch: pytest.MonkeyPatch) -> Non
             io.BytesIO(b'{"error":"invalid key sk-SECRET-123"}'),
         )
 
-    monkeypatch.setattr("agent_runtime_v2.llm.urlopen", boom)
+    monkeypatch.setattr("agent_runtime.llm.urlopen", boom)
     with pytest.raises(LLMCallError) as excinfo:
         client.complete("hi")
     assert "sk-SECRET-123" not in str(excinfo.value)
@@ -267,8 +267,8 @@ def test_plan_validation_rejects_forward_reference_and_bad_finalize() -> None:
 
 
 def test_cli_db_url_prefers_env_over_default(monkeypatch: pytest.MonkeyPatch) -> None:
-    from agent_runtime_v2.cli import _db_url
+    from agent_runtime.cli import _db_url
 
-    monkeypatch.setenv("ARV2_DATABASE_URL", "sqlite:///env.db")
+    monkeypatch.setenv("ARV_DATABASE_URL", "sqlite:///env.db")
     assert _db_url(None) == "sqlite:///env.db"
     assert _db_url("explicit.db") == "sqlite:///explicit.db"

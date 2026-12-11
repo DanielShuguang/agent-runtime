@@ -1,10 +1,10 @@
 # 测试
 
-目前只有**契约测试**：守护骨架的不变量（事件链、折叠、I1–I8、计划校验、幂等键纯度），
+目前只有**契约测试**：守护核心不变量（事件链、折叠、I1–I8、计划校验、幂等键纯度），
 不依赖 Restate / 网络 / 模型。
 
 ```powershell
-cd E:\workspace\full-stack\agent-runtime-v2
+cd <项目根目录>
 pwsh scripts/dev.ps1            # 建 venv + 装 pytest + 跑测试
 # 或
 .\.venv\Scripts\python.exe -m pytest -q

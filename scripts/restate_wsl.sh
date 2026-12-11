@@ -10,15 +10,15 @@
 #   bash scripts/restate_wsl.sh verify <run_id>
 set -uo pipefail
 
-ROOT="/mnt/e/workspace/full-stack/agent-runtime-v2"
+ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 AUDIT="/root/restate/audit.db"
 ADMIN="http://127.0.0.1:9070"
 INGRESS="http://127.0.0.1:8080"
 EP="http://127.0.0.1:9080"
-PY=/root/arv2-venv/bin/python
+PY=/root/agent-runtime-venv/bin/python
 
 cli() {
-  ( cd "$ROOT" && PYTHONPATH="$ROOT/src" "$PY" -X utf8 -m agent_runtime_v2.cli "$@" --db "$AUDIT" )
+  ( cd "$ROOT" && PYTHONPATH="$ROOT/src" "$PY" -X utf8 -m agent_runtime.cli "$@" --db "$AUDIT" )
 }
 
 cmd="${1:-status}"

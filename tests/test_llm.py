@@ -13,8 +13,8 @@ from typing import ClassVar
 
 import pytest
 
-from agent_runtime_v2.cli import main
-from agent_runtime_v2.llm import (
+from agent_runtime.cli import main
+from agent_runtime.llm import (
     LLMCallError,
     LLMConfigError,
     build_llm,

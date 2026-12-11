@@ -10,12 +10,12 @@ from pathlib import Path
 
 import pytest
 
-from agent_runtime_v2.audit.db import Database
-from agent_runtime_v2.audit.ledger import InMemoryLedger, SqliteLedger
-from agent_runtime_v2.audit.side_effects import SideEffectStore
-from agent_runtime_v2.domain.events import EventType, InvariantError
-from agent_runtime_v2.domain.state import STATUS_COMPLETED
-from agent_runtime_v2.runtime.planner import ScriptedPlanner
+from agent_runtime.audit.db import Database
+from agent_runtime.audit.ledger import InMemoryLedger, SqliteLedger
+from agent_runtime.audit.side_effects import SideEffectStore
+from agent_runtime.domain.events import EventType, InvariantError
+from agent_runtime.domain.state import STATUS_COMPLETED
+from agent_runtime.runtime.planner import ScriptedPlanner
 
 RUN = "run_sqlite"
 

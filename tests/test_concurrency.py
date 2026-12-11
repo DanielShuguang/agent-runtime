@@ -9,11 +9,11 @@ from __future__ import annotations
 import asyncio
 from pathlib import Path
 
-from agent_runtime_v2.audit.db import Database
-from agent_runtime_v2.audit.ledger import SqliteLedger
-from agent_runtime_v2.audit.side_effects import SideEffectStore
-from agent_runtime_v2.domain.state import STATUS_COMPLETED
-from agent_runtime_v2.runtime.local import LocalRuntime, RuntimeOptions
+from agent_runtime.audit.db import Database
+from agent_runtime.audit.ledger import SqliteLedger
+from agent_runtime.audit.side_effects import SideEffectStore
+from agent_runtime.domain.state import STATUS_COMPLETED
+from agent_runtime.runtime.local import LocalRuntime, RuntimeOptions
 from tests.test_runtime import Calls, make_gateway
 
 

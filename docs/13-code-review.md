@@ -48,7 +48,7 @@
 | 显式 `recovery_success` 被 `ok` 比例覆盖 | `eval/runner.py` | 显式值优先；未测量显示“—” |
 | 随包数据集无 `type`，`score_task` 30 条全失败 | `scorers.py` | 按 answer/patterns/rubric 推断 |
 | `exact_match` 缺键时 `{}` vs `{}` 判 1 分 | `scorers.py` | 缺键返回 0 |
-| `ARV2_DATABASE_URL` 被 `--db` 默认值覆盖 | `cli.py` | 默认改 `None`，统一走 `_db_url` |
+| `ARV_DATABASE_URL` 被 `--db` 默认值覆盖 | `cli.py` | 默认改 `None`，统一走 `_db_url` |
 | 审批提示缺 `--users-file`、库路径不对，复制即失败 | `cli.py` | 提示带实际 db 与 users-file |
 | 计划前向引用、finalize 位置非法到运行期才炸 | `runtime/planner.py` | `validate_plan` 增加 finalize 唯一且最后、引用只能指向更早步骤、禁止自引用、args 必须可稳定 JSON 化 |
 | LLM 网络失败不重试、CLI 看不到原因 | `runtime/planner.py` | `llm(prompt)` 纳入重试循环 |
@@ -86,7 +86,7 @@
 | 工具治理（MCP/Skills） | 通过 | 16 个官方 MCP 工具真实发现与调用；技能包注入规划 |
 | 长期记忆 | 通过 | 事实 + 情节、org/user 隔离、跨用户不泄漏测试 |
 | 用户权限隔离 | 通过（单机） | token→角色→工具白名单；审批需 operator；MCP 工具受白名单 |
-| 审计 / 哈希链 | 通过 | 写入期不变量、篡改/截断检测、`arv2 verify` |
+| 审计 / 哈希链 | 通过 | 写入期不变量、篡改/截断检测、`agent-runtime verify` |
 | Benchmark 量化 | 通过 | 30 任务、两变体、8 指标、报告脚本 |
 | 真实模型 | 部分 | 配置/客户端/`llm-check` 就绪，本机无密钥未跑真实模型 |
 | 多 worker / 多副本 | 不在范围 | 边界信封为单实例 |

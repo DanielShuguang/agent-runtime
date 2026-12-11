@@ -4,7 +4,7 @@
 
 R4 只做**适配**，不复制业务状态机：
 
-- 业务状态机仍然只有 `src/agent_runtime_v2/runtime/workflows.py` 的
+- 业务状态机仍然只有 `src/agent_runtime/runtime/workflows.py` 的
   `async run_agent(ctx, req, deps)` 一份实现；
 - 本地内核（B 方案）用 SQLite journal + signals 提供 durable 语义；
 - Restate 适配层把同一个 `run_agent` 接到 Restate SDK 1.6.0 的 durable
@@ -16,7 +16,7 @@ R4 只做**适配**，不复制业务状态机：
 
 | 文件 | 职责 |
 | --- | --- |
-| `src/agent_runtime_v2/runtime/restate_app.py` | `RestateDurableContext`、`build_deps`、`run_agent_restate`、`AgentRun` Workflow |
+| `src/agent_runtime/runtime/restate_app.py` | `RestateDurableContext`、`build_deps`、`run_agent_restate`、`AgentRun` Workflow |
 | `tests/test_restate_adapter.py` | 离线假 Context 测试（真实 Restate 服务端路径未执行） |
 | `docs/10-restate-adapter.md` | 本文档 |
 
@@ -129,8 +129,8 @@ if key == "timeout":
 
 ```bash
 apt-get install -y python3 python3-venv python3-pip
-python3 -m venv /root/arv2-venv
-/root/arv2-venv/bin/pip install "restate-sdk==1.6.0" uvicorn
+python3 -m venv /root/agent-runtime-venv
+/root/agent-runtime-venv/bin/pip install "restate-sdk==1.6.0" uvicorn
 # Restate 服务端（musl 单文件）
 curl -L -o /tmp/restate.tar.xz \
   https://github.com/restatedev/restate/releases/download/v1.8.1/restate-server-x86_64-unknown-linux-musl.tar.xz
@@ -148,9 +148,9 @@ curl -s http://127.0.0.1:9070/health    # 200
 启动 endpoint（项目根目录，审计库用绝对路径）：
 
 ```bash
-cd /mnt/e/workspace/full-stack/agent-runtime-v2
-ARV2_DATABASE_URL=sqlite:////root/restate/audit.db \
-  /root/arv2-venv/bin/python -X utf8 scripts/restate_serve.py \
+cd <项目根目录>
+ARV_DATABASE_URL=sqlite:////root/restate/audit.db \
+  /root/agent-runtime-venv/bin/python -X utf8 scripts/restate_serve.py \
   --host 127.0.0.1 --port 9080 --db /root/restate/audit.db
 ```
 
@@ -176,11 +176,11 @@ scripts/restate_wsl.sh approve run_demo s4 approved --by alice
 ```
 
 注意：`restate_serve.py` 默认用 `ScriptedPlanner()`（无审批步骤）。设置
-`ARV2_RESTATE_APPROVAL=1` 后改为 `ScriptedPlanner(with_approval=True)`，第 4 步
+`ARV_RESTATE_APPROVAL=1` 后改为 `ScriptedPlanner(with_approval=True)`，第 4 步
 `s.send_email` 会等待 `approve:s4` promise；审批演练命令：
 
 ```bash
-ARV2_RESTATE_APPROVAL=1 scripts/restate_serve.py --host 127.0.0.1 --port 9080 \
+ARV_RESTATE_APPROVAL=1 scripts/restate_serve.py --host 127.0.0.1 --port 9080 \
   --db /root/restate/audit.db
 scripts/restate_approval.sh run_approval_2 "Python 官方教程 入门" approved
 scripts/restate_approval.sh run_approval_3 "Python 官方教程 入门" rejected
@@ -189,7 +189,7 @@ scripts/restate_approval.sh run_approval_3 "Python 官方教程 入门" rejected
 30 分钟长任务（慢工具模式，每步 300 秒、共 6 步）：
 
 ```bash
-ARV2_RESTATE_SLOW_SECONDS=300 ARV2_RESTATE_SLOW_STEPS=6 scripts/restate_serve.py \
+ARV_RESTATE_SLOW_SECONDS=300 ARV_RESTATE_SLOW_STEPS=6 scripts/restate_serve.py \
   --host 127.0.0.1 --port 9080 --db /root/restate/audit.db
 scripts/restate_long.sh run_long_30min2 30 6
 # 中途崩溃演练：发车 720 秒后 kill -9，再重启 endpoint
@@ -311,7 +311,7 @@ B 方案（本地内核）与 R4 共用：
 
 ```powershell
 .venv\Scripts\python.exe -m pytest tests/test_restate_adapter.py -q -o addopts=""
-.venv\Scripts\ruff.exe check src/agent_runtime_v2/runtime/restate_app.py tests/test_restate_adapter.py
+.venv\Scripts\ruff.exe check src/agent_runtime/runtime/restate_app.py tests/test_restate_adapter.py
 .venv\Scripts\python.exe -m pytest -q -o addopts=""
 ```
 

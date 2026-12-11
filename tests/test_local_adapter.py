@@ -4,10 +4,10 @@ from __future__ import annotations
 
 import asyncio
 
-from agent_runtime_v2.eval.local_adapter import LocalHarnessAdapter, offline_tool_specs
-from agent_runtime_v2.eval.runner import Task
-from agent_runtime_v2.runtime.planner import ScriptedPlanner
-from agent_runtime_v2.tools.gateway import ToolSpec
+from agent_runtime.eval.local_adapter import LocalHarnessAdapter, offline_tool_specs
+from agent_runtime.eval.runner import Task
+from agent_runtime.runtime.planner import ScriptedPlanner
+from agent_runtime.tools.gateway import ToolSpec
 
 
 def make_adapter(tmp_path, *, planner=None, tools=None) -> LocalHarnessAdapter:
@@ -52,7 +52,7 @@ def test_planner_failure_maps_to_failed_status(tmp_path):
 
 
 def test_adapter_exception_returns_error(tmp_path, monkeypatch):
-    from agent_runtime_v2.eval import local_adapter
+    from agent_runtime.eval import local_adapter
 
     def boom(url: str):
         raise RuntimeError("磁盘满了")
