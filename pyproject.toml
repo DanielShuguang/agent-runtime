@@ -2,6 +2,7 @@
 name = "agent-runtime"
 version = "0.1.0"
 description = "企业级 Agent Runtime：长任务、可恢复、可审计、可评测"
+license = { text = "MIT" }
 requires-python = ">=3.11"
 dependencies = []
 

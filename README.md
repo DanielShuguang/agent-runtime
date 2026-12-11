@@ -229,3 +229,7 @@ MCP 环境隔离等回归用例。
 | [docs/11-acceptance.md](docs/11-acceptance.md) | 需求验收证据 |
 | [docs/13-code-review.md](docs/13-code-review.md) | 代码审查与残余风险 |
 | [docs/benchmark-report.md](docs/benchmark-report.md) | 评测报告 |
+
+## 许可证
+
+本项目采用 [MIT 许可证](LICENSE)，Copyright (c) 2026 Daniel Hu。
