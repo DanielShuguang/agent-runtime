@@ -14,7 +14,9 @@
 | 5 | 用户权限隔离 | 通过（角色 + 组织 + 令牌摘要） | `tools/permissions.py`、`tools/gateway.py`、`tests/test_tools.py` |
 | 6 | Benchmark 量化 | 通过（可替换 harness、固定口径的对比矩阵） | `eval/`、`scripts/bench_matrix.py`、`docs/benchmark-report.md` |
 
-回归基线：`177 passed`（`pytest -o addopts="" -q`），`ruff check src tests scripts` 无告警。
+回归基线：`208 passed`（`pytest -o addopts="" -q`），`ruff check src tests scripts` 无告警。
+
+> 审查轮与跨平台配置轮追加了 31 项回归用例，原 177 项全部保持通过。
 
 ## 需求 1：连续运行 30 分钟以上
 
