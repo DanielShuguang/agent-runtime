@@ -162,3 +162,15 @@ def test_cli_plan_with_llm_config(tmp_path: Path, fake_server, capsys) -> None:
     assert code == 0
     assert "s1" in out and "s2" in out
     assert "使用模型：test-model" in out
+
+
+def test_estimate_cost_uses_env_prices(monkeypatch: pytest.MonkeyPatch) -> None:
+    from agent_runtime.llm import estimate_cost
+
+    monkeypatch.setenv("ARV_PRICE_INPUT_PER_MTOK", "0.5")
+    monkeypatch.setenv("ARV_PRICE_OUTPUT_PER_MTOK", "2.0")
+    cost = estimate_cost({"prompt_tokens": 1_000_000, "completion_tokens": 500_000})
+    assert cost == 1.5
+    monkeypatch.delenv("ARV_PRICE_OUTPUT_PER_MTOK")
+    assert estimate_cost({"prompt_tokens": 1}) is None
+    assert estimate_cost(None) is None

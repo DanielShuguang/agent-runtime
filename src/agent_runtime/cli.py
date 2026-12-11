@@ -225,7 +225,7 @@ ARV_USERS_FILE=.data/users.json
 # ARV_SMTP_PASSWORD=
 
 # 模型配置（可选）：填好后用 `agent-runtime plan --llm-config config/llm.toml`
-ARV_LLM_CONFIG=config/llm.toml
+# ARV_LLM_CONFIG=config/llm.toml
 """
 
 
@@ -263,7 +263,7 @@ def _planner_from_args(args: argparse.Namespace) -> Any:
     模型配置缺失/占位符/接口不可达时抛 :class:`LLMConfigError` 或
     :class:`LLMCallError`，由调用方转成中文错误与退出码 1。
     """
-    config_path = getattr(args, "llm_config", None)
+    config_path = getattr(args, "llm_config", None) or os.environ.get("ARV_LLM_CONFIG")
     if not config_path:
         return ScriptedPlanner(with_approval=getattr(args, "approval", False))
     config = load_llm_config(config_path)
@@ -272,7 +272,15 @@ def _planner_from_args(args: argparse.Namespace) -> Any:
         config.model,
         temperature=config.temperature,
         llm=build_llm(config),
+        tools=tuple(BUILTIN_TOOLS),
     )
+
+
+def _print_usage(planner: Any) -> None:
+    """在 plan/run 输出后追加 token 用量；规划器不返回用量时保持安静。"""
+    usage = getattr(planner, "last_usage", None)
+    if usage:
+        print(f"\n== token 用量 ==\n{json.dumps(usage, ensure_ascii=False)}")
 
 
 def cmd_plan(args: argparse.Namespace) -> int:
@@ -290,6 +298,7 @@ def cmd_plan(args: argparse.Namespace) -> int:
         _err(f"模型没有产出合法计划：{exc}")
         return 1
     print(json.dumps(plan.as_dict(), ensure_ascii=False, indent=2))
+    _print_usage(planner)
     if args.keys:
         print("\n== 幂等键预览（纯函数，重放时一致）==")
         for step in plan.steps:
@@ -425,6 +434,9 @@ def cmd_run(args: argparse.Namespace) -> int:
         _restore_env("ARV_OUTBOX_DIR", previous_outbox)
 
     print(json.dumps(summary, ensure_ascii=False, indent=2))
+    usage = summary.get("usage")
+    if usage:
+        print(f"\n== token 用量 ==\n{json.dumps(usage, ensure_ascii=False)}")
     status = summary.get("status")
     if status == "completed":
         return 0
@@ -474,6 +486,30 @@ def cmd_approve(args: argparse.Namespace) -> int:
     except (KeyError, ValueError, PermissionError, RuntimeError) as exc:
         message = exc.args[0] if isinstance(exc, KeyError) and exc.args else str(exc)
         _err(str(message))
+        return 1
+    finally:
+        if runtime is not None:
+            runtime.close()
+    print(json.dumps(summary, ensure_ascii=False, indent=2))
+    return 0
+
+
+def cmd_cancel(args: argparse.Namespace) -> int:
+    """取消一个未完成的 run；已完成/已取消的 run 原样返回。"""
+    runtime: LocalRuntime | None = None
+    try:
+        runtime = _open_runtime(
+            db_url=_db_url(args.db),
+            registry=None,
+            planner=ScriptedPlanner(),
+        )
+        summary = runtime.cancel(args.run_id, by="cli", reason=args.reason)
+    except KeyError as exc:
+        message = exc.args[0] if exc.args else str(exc)
+        _err(str(message))
+        return 1
+    except (ValueError, PermissionError, RuntimeError) as exc:
+        _err(str(exc))
         return 1
     finally:
         if runtime is not None:
@@ -655,6 +691,14 @@ def build_parser() -> argparse.ArgumentParser:
         help="用户文件（默认 .data/users.json；也可用 ARV_USERS_FILE 指定）",
     )
     approve.set_defaults(func=cmd_approve)
+
+    cancel = sub.add_parser("cancel", help="取消一个未完成的运行")
+    cancel.add_argument("run_id", help="运行 id")
+    cancel.add_argument("--reason", default="用户取消", help="取消原因（写入审计事件）")
+    cancel.add_argument(
+        "--db", default=None, help="审计数据库路径或 URL（默认 ARV_DATABASE_URL 或 .data/audit.db）"
+    )
+    cancel.set_defaults(func=cmd_cancel)
 
     inspect = sub.add_parser("inspect", help="查看运行状态与事件")
     inspect.add_argument("run_id", help="运行 id")

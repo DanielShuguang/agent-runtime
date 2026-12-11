@@ -11,11 +11,12 @@ MCP 的宿主（DeepSeek Harness、Claude Desktop、自研 Agent 等）直接调
 
 - 传输：stdio，逐行 JSON-RPC 2.0；`stdout` 只写协议消息，日志走 `stderr`。
 - 协议版本：`2024-11-05` / `2025-03-26` / `2025-06-18`（回显客户端版本）。
-- 支持 `initialize`、`notifications/initialized`、`ping`、`tools/list`、`tools/call`。
+- 支持 `initialize`、`notifications/initialized`、`ping`、`tools/list`、`tools/call`、
+  `resources/list`、`resources/read`、`prompts/list`、`prompts/get`。
 - 纯标准库实现，不依赖 MCP SDK。
 
 ```bash
-python -m agent_runtime.mcp_server --db sqlite:///./.data/mcp.db
+python -m agent_runtime.mcp_server --db ./.data/mcp.db
 python -m agent_runtime.mcp_server --db ... --users-file .data/users.json
 ```
 
@@ -36,6 +37,7 @@ agent-runtime-mcp --db ./.data/mcp.db
 | `runtime_approve` | 批准/拒绝并立即恢复执行 | `run_id`、`step_id`、`decision`、`note` |
 | `runtime_verify` | 校验审计哈希链 | `run_id` |
 | `runtime_events` | 查看审计事件（默认最后 20 条） | `run_id`、`limit` |
+| `runtime_cancel` | 取消未完成的 run（终态幂等） | `run_id`、`reason` |
 | `runtime_memory_remember` | 写入长期记忆（同 key 覆盖） | `key`、`value`、`scope`、`tags`、`confidence` |
 | `runtime_memory_recall` | 召回长期记忆，可按关键词过滤 | `query`、`limit`、`scope` |
 | `runtime_memory_forget` | 删除一条记忆 | `key` |
@@ -51,6 +53,20 @@ agent-runtime-mcp --db ./.data/mcp.db
 身份以注册表为准，忽略传入的 `user_id`。技能目录默认 `./skills`，可用
 `--skills` 或 `ARV_MCP_SKILLS` 指向别处；目录不存在时 `runtime_skills_list`
 返回空列表并附提示，不报错。
+
+## 资源与提示词
+
+除工具外，server 还暴露两类 MCP 原语：
+
+| 原语 | 名称/URI | 内容 |
+|---|---|---|
+| resource | `runtime://runs/<run_id>` | run 投影：状态、步骤、工具调用数、待审批 |
+| resource | `skill://<name>` | 技能正文（markdown） |
+| prompt | `skill-<name>` | 技能提示词，参数 `task` |
+
+`resources/list` 返回最近 30 个 run 与全部技能；`resources/read` 对未知 run 返回
+`-32602` 并附 `run 不存在`；`prompts/get` 缺 `task` 参数会报错。资源内容来自审计
+库与技能目录，不触发新的模型调用。
 
 ## 在 DeepSeek Harness 中配置
 

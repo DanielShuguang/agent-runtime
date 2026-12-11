@@ -25,10 +25,20 @@ def _fake_http_get(url: str, *, timeout: float = 15.0) -> str:
     )
 
 
+@pytest.fixture(autouse=True)
+def _isolate_llm_env(monkeypatch):
+    """CLI 测试不读本地 .env，也不继承真实模型配置。"""
+    monkeypatch.setattr("agent_runtime.cli.load_dotenv", lambda *args, **kwargs: None)
+    monkeypatch.delenv("ARV_LLM_CONFIG", raising=False)
+
+
 @pytest.fixture
 def offline(monkeypatch, tmp_path):
     monkeypatch.setattr(builtin, "_http_get", _fake_http_get)
     monkeypatch.setenv("ARV_OUTBOX_DIR", str(tmp_path / "outbox"))
+    # 本地 .env 可能开启了真实模型；CLI 测试必须离线且确定性。
+    monkeypatch.setattr("agent_runtime.cli.load_dotenv", lambda *args, **kwargs: None)
+    monkeypatch.delenv("ARV_LLM_CONFIG", raising=False)
     return tmp_path
 
 

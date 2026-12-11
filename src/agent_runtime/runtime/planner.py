@@ -205,13 +205,18 @@ class LLMPlanner:
         temperature: float = 0.0,
         llm: Callable[[str], str] | None = None,
         max_steps: int = 100,
+        tools: Sequence[str] | None = None,
     ) -> None:
         self.model = model
         self.temperature = temperature
         self.llm = llm
         self.max_steps = max_steps
+        #: 允许使用的工具名；None 表示不限制（由 Gateway 的白名单兜底）。
+        self.tools = tuple(tools) if tools else None
         #: 最近一次失败原因；首次失败、重试成功后仍保留，便于审计。
         self.last_error: str | None = None
+        #: 最近一次模型调用的 token 用量（供应商返回 usage 时才有）。
+        self.last_usage: dict[str, int] | None = None
 
     # ---- 对外接口 -------------------------------------------------
 
@@ -229,6 +234,7 @@ class LLMPlanner:
                 )
             try:
                 text = llm(prompt)
+                self._record_usage()
             except Exception as exc:  # 网络/限流失败也重试一次
                 last_error = f"{type(exc).__name__}: {exc}"
                 self.last_error = last_error
@@ -239,6 +245,7 @@ class LLMPlanner:
             try:
                 steps = self.parse_plan_text(text)
                 validate_plan(steps, max_steps=self.max_steps)
+                self._check_tools(steps)
             except InvariantError as exc:
                 last_error = str(exc)
                 self.last_error = last_error
@@ -253,6 +260,24 @@ class LLMPlanner:
         """带参考资料的规划入口：runtime 把长期记忆与技能包拼好后调用。"""
         return self.plan(task, user_id=user_id, memory=context)
 
+    def _record_usage(self) -> None:
+        """从注入的客户端上取最近一次 token 用量，失败不影响规划。"""
+        client = getattr(self.llm, "__self__", None)
+        usage = getattr(client, "last_usage", None)
+        if isinstance(usage, dict):
+            self.last_usage = {k: int(v) for k, v in usage.items() if isinstance(v, int)}
+
+    def _check_tools(self, steps: Sequence[Step]) -> None:
+        """模型只能使用已登记的工具；未知工具名直接判计划不合格并触发重试。"""
+        if not self.tools:
+            return
+        allowed = set(self.tools)
+        unknown = sorted({step.tool for step in steps if step.tool and step.tool not in allowed})
+        if unknown:
+            raise InvariantError(
+                f"计划使用了不存在的工具：{'、'.join(unknown)}；可选工具：{'、'.join(self.tools)}"
+            )
+
 
     def revise(
         self,
@@ -266,12 +291,14 @@ class LLMPlanner:
         self.last_error = None
         prompt = self.build_revise_prompt(plan, feedback, completed=completed)
         text = llm(prompt)
+        self._record_usage()
         try:
             steps = self.parse_plan_text(text)
             # 先查"已完成步骤不可动"，再查通用计划校验：否则重排后的前向引用会
             # 抢先报"引用了尚未出现的步骤"，掩盖真正的修订原因。
             self._check_completed_steps(plan, steps, completed)
             validate_plan(steps, max_steps=self.max_steps)
+            self._check_tools(steps)
         except InvariantError as exc:
             self.last_error = str(exc)
             raise PlanRejected(
@@ -298,6 +325,16 @@ class LLMPlanner:
             "",
             f"用户 ID：{user_id or '（未提供）'}",
         ]
+        if self.tools:
+            lines.extend([
+                "",
+                f"可用工具（只能使用这些名称）：{'、'.join(self.tools)}",
+                (
+                    "工具参数与返回：web_search {query, limit?} → {items:[{title,url,snippet}]}；"
+                    "fetch_page {url} → {title,text}；summarize {text, max_chars?} → {summary}；"
+                    "send_email {to, body, subject?}。引用前序结果时 path 必须写返回里的真实字段名。"
+                ),
+            ])
         if memory:
             lines.extend([
                 "",

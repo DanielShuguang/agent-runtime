@@ -419,3 +419,30 @@ def test_real_process_crash_does_not_duplicate_email(tmp_path: Path) -> None:
     assert s4.payload["result"]["deduped"] is True
 
 
+
+
+def test_cancel_running_run_marks_cancelled(tmp_path: Path) -> None:
+    runtime = make_runtime(tmp_path, Calls())
+    try:
+        run_id = runtime.submit("取消测试", user_id="alice", org_id="default")
+        summary = runtime.cancel(run_id, by="alice", reason="用户取消测试")
+        assert summary["status"] == "cancelled"
+        types = [event.type for event in runtime.events(run_id)]
+        assert EventType.RUN_CANCELLED in types
+        # 重复取消幂等
+        again = runtime.cancel(run_id, by="alice", reason="再取消一次")
+        assert again["status"] == "cancelled"
+        assert [e.type for e in runtime.events(run_id)].count(EventType.RUN_CANCELLED) == 1
+    finally:
+        runtime.close()
+
+
+def test_cancel_completed_run_is_noop(tmp_path: Path) -> None:
+    runtime = make_runtime(tmp_path, Calls())
+    try:
+        summary = asyncio.run(runtime.run("正常任务", user_id="alice", org_id="default"))
+        assert summary["status"] == "completed"
+        after = runtime.cancel(summary["run_id"], reason="迟到取消")
+        assert after["status"] == "completed"
+    finally:
+        runtime.close()

@@ -382,3 +382,72 @@ def test_memory_recall_includes_org_scope_by_default(tmp_path: Path) -> None:
     alice = _tool_text(replies[2])
     assert alice["count"] == 1 and alice["facts"][0]["scope"] == "org"
     assert _tool_text(replies[3])["count"] == 0
+
+
+def test_resources_list_and_read_run(tmp_path: Path) -> None:
+    env = {"ARV_MCP_SKILLS": str(REPO_ROOT / "skills")}
+    replies = _call(
+        tmp_path / "resources.db",
+        [
+            {"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {}},
+            _tool_payload(2, "runtime_run", {"task": "资源测试"}),
+        ],
+        env_extra=env,
+    )
+    run_id = _tool_text(replies[1])["run_id"]
+    detail = _call(
+        tmp_path / "resources.db",
+        [
+            {"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {}},
+            {"jsonrpc": "2.0", "id": 2, "method": "resources/list", "params": {}},
+            {
+                "jsonrpc": "2.0",
+                "id": 3,
+                "method": "resources/read",
+                "params": {"uri": f"runtime://runs/{run_id}"},
+            },
+            {
+                "jsonrpc": "2.0",
+                "id": 4,
+                "method": "resources/read",
+                "params": {"uri": "runtime://runs/run_missing"},
+            },
+        ],
+        env_extra=env,
+    )
+    resources = detail[1]["result"]["resources"]
+    uris = [item["uri"] for item in resources]
+    assert f"runtime://runs/{run_id}" in uris
+    assert "skill://web-research" in uris
+    payload = json.loads(detail[2]["result"]["contents"][0]["text"])
+    assert payload["status"] == "completed"
+    assert payload["steps"]["s1"] == "done"
+    assert detail[3]["error"]["code"] == -32602
+    assert "run 不存在" in detail[3]["error"]["message"]
+
+
+def test_prompts_list_and_get_skill_prompt(tmp_path: Path) -> None:
+    replies = _call(
+        tmp_path / "prompts.db",
+        [
+            {"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {}},
+            {"jsonrpc": "2.0", "id": 2, "method": "prompts/list", "params": {}},
+            {
+                "jsonrpc": "2.0",
+                "id": 3,
+                "method": "prompts/get",
+                "params": {"name": "skill-web-research", "arguments": {"task": "调研 Restate"}},
+            },
+            {
+                "jsonrpc": "2.0",
+                "id": 4,
+                "method": "prompts/get",
+                "params": {"name": "skill-web-research", "arguments": {}},
+            },
+        ],
+    )
+    prompts = replies[1]["result"]["prompts"]
+    assert [item["name"] for item in prompts] == ["skill-web-research"]
+    text = replies[2]["result"]["messages"][0]["content"]["text"]
+    assert "调研 Restate" in text and "参考指令" in text
+    assert "task" in replies[3]["error"]["message"]

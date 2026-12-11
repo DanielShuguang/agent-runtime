@@ -22,6 +22,7 @@ from ..audit.side_effects import SideEffectStore
 from ..config import Config
 from ..domain.events import EventType, InvariantError
 from ..domain.state import STATUS_COMPLETED, STATUS_WAITING_APPROVAL, RunState
+from ..llm import estimate_cost
 from ..memory.store import MemoryStore
 from ..tools.builtin import BUILTIN_TOOLS
 from ..tools.gateway import Gateway
@@ -131,14 +132,17 @@ class LocalRuntime:
         user = self._authenticate(user_id, org_id)
         # 计划还没生成，先按 1 步预检信封；生成计划后再按真实步数校验一次。
         self.config.envelope.check_run(steps=1, user_id=user.id, org_id=user.org_id)
-        self._check_tenant_envelope(user)
-        record_once(
-            self.ledger,
-            run_id,
-            EventType.RUN_CREATED,
-            {"task": task, "user_id": user.id, "org_id": user.org_id},
-            actor=user.id,
-        )
+        # 配额统计与 event 写入必须同一事务：BEGIN IMMEDIATE 先拿写锁，
+        # 跨进程并发提交时“先查后写”的窗口被关掉。
+        with self.db.tx():
+            self._check_tenant_envelope(user)
+            record_once(
+                self.ledger,
+                run_id,
+                EventType.RUN_CREATED,
+                {"task": task, "user_id": user.id, "org_id": user.org_id},
+                actor=user.id,
+            )
         return run_id
 
     async def execute(self, run_id: str) -> dict[str, Any]:
@@ -151,7 +155,7 @@ class LocalRuntime:
         if state.event_count == 0:
             raise KeyError(f"run 不存在：{run_id}")
         if state.is_terminal:
-            return summarize(state)
+            return self._with_usage(run_id, summarize(state))
         user = self._authenticate(state.user_id, state.org_id)
         gateway = self._gateway_for(user)
         ctx = LocalDurableContext(self.db, run_id, self.ledger)
@@ -171,10 +175,10 @@ class LocalRuntime:
             # 只有真正完成才沉淀情节记忆；重放时 journal 命中，不会写第二次。
             if summary.get("status") == STATUS_COMPLETED:
                 await self._remember_episode(ctx, request, summary)
-            return summary
+            return self._with_usage(run_id, summary)
         except Suspended:
             # 挂起是正常控制流：run 停在 waiting_approval，等 approve() 写信号后 resume。
-            return summarize(self.ledger.state(run_id))
+            return self._with_usage(run_id, summarize(self.ledger.state(run_id)))
         except WorkerCrash:
             # 模拟崩溃：不改状态，进程"死"在这里，由调用方重开进程后 execute。
             raise
@@ -188,7 +192,43 @@ class LocalRuntime:
                 EventType.RUN_FAILED,
                 {"error": f"{type(exc).__name__}: {exc}"[:2000], "step_id": ""},
             )
-            return summarize(self.ledger.state(run_id))
+            return self._with_usage(run_id, summarize(self.ledger.state(run_id)))
+
+    def _with_usage(self, run_id: str, summary: dict[str, Any]) -> dict[str, Any]:
+        """把规划阶段记录的 token 用量补进摘要，方便 CLI/宿主展示成本。"""
+        for event in reversed(self.ledger.read(run_id)):
+            if event.type == EventType.PLAN_READY:
+                usage = (event.payload or {}).get("usage")
+                if isinstance(usage, dict) and usage:
+                    summary["usage"] = dict(usage)
+                    cost = estimate_cost(summary["usage"])
+                    if cost is not None:
+                        summary["cost_usd"] = cost
+                break
+        return summary
+
+    def cancel(self, run_id: str, *, by: str = "user", reason: str = "用户取消") -> dict[str, Any]:
+        """显式取消一个未完成的 run。
+
+        取消是终态；重复取消返回当前摘要而不是报错，方便宿主重试。已经完成的 run
+        不会被改写（返回原状态），避免"取消已成功任务"的歧义。
+        """
+        if not reason.strip():
+            raise ValueError("取消原因不能为空")
+        state = self.ledger.state(run_id)
+        if state.event_count == 0:
+            raise KeyError(f"run 不存在：{run_id}")
+        if state.is_terminal:
+            return self._with_usage(run_id, summarize(state))
+        record_once(
+            self.ledger,
+            run_id,
+            EventType.RUN_CANCELLED,
+            {"reason": reason.strip(), "by": str(by)[:120]},
+            match={"reason": reason.strip()},
+            actor="runtime",
+        )
+        return self._with_usage(run_id, summarize(self.ledger.state(run_id)))
 
     async def resume(self, run_id: str) -> dict[str, Any]:
         """恢复入口。与 execute 同义，单独命名是为了让调用点表达意图。"""

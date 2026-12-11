@@ -97,6 +97,12 @@ def _budget_stop(deps: RuntimeDeps, run_id: str) -> dict[str, Any] | None:
     return summarize(deps.ledger.state(run_id))
 
 
+def _planner_usage(deps: RuntimeDeps) -> dict[str, int]:
+    """取规划器最近一次 token 用量；没有就返回空 dict（事件里不塞 null）。"""
+    usage = getattr(deps.planner, "last_usage", None)
+    return dict(usage) if isinstance(usage, dict) else {}
+
+
 def summarize(state: RunState) -> dict[str, Any]:
     """给 CLI/评测的稳定摘要（字段名被 eval/runner 依赖，改动要同步）。"""
     return {
@@ -229,6 +235,7 @@ async def run_agent(ctx: Any, req: Mapping[str, Any] | RunRequest, deps: Runtime
                 "plan": plan.get("steps", []),
                 "model": plan.get("model", "unknown"),
                 "harness": plan.get("harness", "agent-runtime"),
+                "usage": plan.get("usage") or _planner_usage(deps),
             },
             match={"model": plan.get("model", "unknown")},
         )

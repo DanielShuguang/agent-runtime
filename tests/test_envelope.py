@@ -168,3 +168,26 @@ def test_cli_runtime_has_memory_and_skills(
         assert runtime.skills.names() == ["demo"]
     finally:
         runtime.close()
+
+
+def test_quota_is_atomic_under_concurrent_submit(tmp_path: Path) -> None:
+    from concurrent.futures import ThreadPoolExecutor
+
+    db, runtime = _make_runtime(tmp_path, Envelope(max_runs_per_day=3, max_users=10))
+    outcomes: list[str] = []
+
+    def submit(index: int) -> None:
+        try:
+            runtime.submit(f"并发任务{index}", user_id="alice", org_id="default")
+            outcomes.append("ok")
+        except ValueError:
+            outcomes.append("rejected")
+
+    try:
+        with ThreadPoolExecutor(max_workers=8) as pool:
+            list(pool.map(submit, range(8)))
+        assert outcomes.count("ok") == 3
+        assert outcomes.count("rejected") == 5
+        assert len(runtime.ledger.runs()) == 3
+    finally:
+        db.close()

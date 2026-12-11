@@ -188,9 +188,12 @@ sha256、`allowed_tools` 按角色 ∩ 可用工具、`can_approve` 要求 ≥op
 |---|---|---|
 | 真实 Restate 服务端 | 已做端到端、kill -9、审批通过/拒绝、30 分钟长跑 | 见 docs/10 §5/§6.2、[restate-e2e.log.md](reports/restate-e2e.log.md)、[restate-long-30min.log](reports/restate-long-30min.log) |
 | 长任务中途崩溃 | 已验证：run_long_crash 在 s3 中 kill -9，1934 秒完成 | 见 [restate-long-crash.log](reports/restate-long-crash.log) |
-| 真实 LLM 规划 | 配置与客户端已就绪，等待真实密钥验证 | 在 `config/llm.toml` 填密钥后跑 `agent-runtime llm-check`，再 `agent-runtime plan --llm-config config/llm.toml` |
+| 真实 LLM 规划 | 已用 `deepseek-chat` 实测（CLI 与 MCP 各一次，14 事件） | 见 [docs/16-p1-delivery.md](16-p1-delivery.md)；换供应商需重新验证 |
 | 多 worker / 多实例 | 不在范围 | 见 docs/07 边界信封 |
 | 信封其余六条 | 已接入执行点（2026-12-11） | 见 docs/15-p0-fixes.md；跨进程配额仍非严格 |
 | memory/skills 进入执行入口 | CLI/MCP/Restate 已装配 | 见 docs/15-p0-fixes.md |
 | Restate 入口鉴权 | 已支持用户文件 token/组织/角色 | 见 docs/15-p0-fixes.md，未做多租户配额 |
+| 取消 API | CLI/MCP/Python 三入口已实现，终态幂等 | 见 docs/16-p1-delivery.md；工具调用中的步骤不会被强杀 |
+| 每日配额原子性 | 单进程内严格（BEGIN IMMEDIATE），8 线程测试恰好放行 3 个 | 多进程仍需外部配额服务 |
+| MCP resources/prompts | 已实现并由 20 项 MCP 测试覆盖 | 宿主是否展示资源面板取决于 DSH 版本 |
 | MCP 生产 server / 鉴权 | 官方参考 server 已冒烟；生产鉴权未验证 | 接企业内网 server，验证鉴权与分页 |

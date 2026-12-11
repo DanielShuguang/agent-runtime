@@ -27,6 +27,8 @@ from ..audit.side_effects import SideEffectStore
 from ..config import Config
 from ..domain.events import EventType
 from ..domain.state import STATUS_WAITING_APPROVAL
+from ..llm import estimate_cost
+from ..memory.store import SqliteMemoryStore
 from ..tools.builtin import BUILTIN_TOOLS
 from ..tools.gateway import Gateway, ToolError, call_key
 from ..tools.permissions import UserRegistry
@@ -194,8 +196,6 @@ def build_deps(
         "false",
         "no",
     }:
-        from ..memory.store import SqliteMemoryStore
-
         memory = SqliteMemoryStore(database)
     if skills is None:
         from .skills import SkillLibrary, default_skills_dir, load_skill_dir
@@ -335,10 +335,20 @@ def _ensure_started(ledger: Any, req: RunRequest, deps: RuntimeDeps) -> dict[str
         ledger,
         req.run_id,
         EventType.PLAN_READY,
-        {"plan": steps, "model": plan.model, "harness": plan.harness},
+        {
+            "plan": steps,
+            "model": plan.model,
+            "harness": plan.harness,
+            "usage": getattr(planner, "last_usage", None) or {},
+        },
         actor="planner",
     )
-    return {"plan": steps, "model": plan.model, "harness": plan.harness}
+    return {
+        "plan": steps,
+        "model": plan.model,
+        "harness": plan.harness,
+        "usage": getattr(planner, "last_usage", None) or {},
+    }
 
 
 async def _await_approval(
@@ -522,7 +532,21 @@ def _restate_budget_stop(deps: RuntimeDeps, run_id: str) -> dict[str, Any] | Non
         match={"reason": "budget_exceeded"},
         actor="runtime",
     )
-    return summarize(deps.ledger.state(run_id))
+    return _with_usage(deps.ledger, run_id, summarize(deps.ledger.state(run_id)))
+
+
+def _with_usage(ledger: Any, run_id: str, summary: dict[str, Any]) -> dict[str, Any]:
+    """把 plan.ready 里记录的 token 用量补进摘要（没有就不加字段）。"""
+    for event in reversed(ledger.read(run_id)):
+        if event.type == EventType.PLAN_READY:
+            usage = (event.payload or {}).get("usage")
+            if isinstance(usage, dict) and usage:
+                summary["usage"] = dict(usage)
+                cost = estimate_cost(summary["usage"])
+                if cost is not None:
+                    summary["cost_usd"] = cost
+            break
+    return summary
 
 
 async def run_agent_restate(ctx: Any, req: RunRequest, deps: RuntimeDeps) -> dict[str, Any]:
@@ -608,10 +632,10 @@ async def run_agent_restate(ctx: Any, req: RunRequest, deps: RuntimeDeps) -> dic
                 match={"step_id": step_id},
                 actor="runtime",
             )
-            return summarize(deps.ledger.state(req.run_id))
+            return _with_usage(deps.ledger, req.run_id, summarize(deps.ledger.state(req.run_id)))
         result = await _execute_tool_step(adapter, deps, req.run_id, step, args)
         if result is None and deps.ledger.state(req.run_id).is_terminal:
-            return summarize(deps.ledger.state(req.run_id))
+            return _with_usage(deps.ledger, req.run_id, summarize(deps.ledger.state(req.run_id)))
         results[step_id] = result
         stopped = _restate_budget_stop(deps, req.run_id)
         if stopped is not None:
@@ -624,7 +648,7 @@ async def run_agent_restate(ctx: Any, req: RunRequest, deps: RuntimeDeps) -> dic
         {"steps_total": len(steps)},
         actor="runtime",
     )
-    return summarize(deps.ledger.state(req.run_id))
+    return _with_usage(deps.ledger, req.run_id, summarize(deps.ledger.state(req.run_id)))
 
 
 def _validate_approve(

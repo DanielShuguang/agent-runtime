@@ -139,6 +139,8 @@ class OpenAICompatibleClient:
 
     def __init__(self, config: LLMConfig) -> None:
         self.config = config
+        #: 最近一次成功调用的 token 用量；供应商不返回 usage 时为 None。
+        self.last_usage: dict[str, int] | None = None
 
     def complete(self, prompt: str, *, system: str | None = None) -> str:
         """发一次 chat 请求并返回 ``choices[0].message.content``。"""
@@ -188,6 +190,9 @@ class OpenAICompatibleClient:
             ) from exc
         if not isinstance(content, str):
             raise LLMCallError(f"模型返回的 content 不是文本：{content!r}")
+        usage = data.get("usage") if isinstance(data, dict) else None
+        if isinstance(usage, dict):
+            self.last_usage = {k: int(v) for k, v in usage.items() if isinstance(v, int)}
         return content
 
 
@@ -196,6 +201,24 @@ def _redact(text: str, secret: str) -> str:
     if secret and secret in text:
         return text.replace(secret, "***")
     return text
+
+
+def estimate_cost(usage: Mapping[str, int] | None) -> float | None:
+    """按环境变量里的单价估算美元成本；未配置单价时返回 None。
+
+    单价单位是“美元 / 百万 token”：``ARV_PRICE_INPUT_PER_MTOK`` 与
+    ``ARV_PRICE_OUTPUT_PER_MTOK``。价格是运维输入，不写死在代码里。
+    """
+    if not usage:
+        return None
+    try:
+        price_in = float(os.environ.get("ARV_PRICE_INPUT_PER_MTOK") or "")
+        price_out = float(os.environ.get("ARV_PRICE_OUTPUT_PER_MTOK") or "")
+    except ValueError:
+        return None
+    prompt = int(usage.get("prompt_tokens", 0))
+    completion = int(usage.get("completion_tokens", 0))
+    return round(prompt / 1_000_000 * price_in + completion / 1_000_000 * price_out, 6)
 
 
 def build_llm(config: LLMConfig) -> Callable[[str], str]:

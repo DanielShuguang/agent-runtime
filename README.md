@@ -192,16 +192,18 @@ Windows 上更推荐 Podman：Restate 与 endpoint 跑在同一个 pod 里，一
 ## 接入 DSH / MCP（可选）
 
 本项目自带一个 stdio MCP server，可以直接被 DeepSeek Harness、Claude Desktop 等
-宿主当作工具集使用，共暴露 12 个工具：`runtime_run`、`runtime_submit`、
-`runtime_execute`、`runtime_inspect`、`runtime_approve`、`runtime_verify`、
-`runtime_events`，以及记忆与技能的 `runtime_memory_*`、`runtime_skills_*` 五个工具：
+宿主当作工具集使用，共暴露 13 个工具：`runtime_run`、`runtime_submit`、
+`runtime_execute`、`runtime_cancel`、`runtime_inspect`、`runtime_approve`、
+`runtime_verify`、`runtime_events`，以及记忆与技能的 `runtime_memory_*`、
+`runtime_skills_*` 五个工具；同时提供 run/技能两类 resources 与技能 prompts：
 
 ```bash
 python -m agent_runtime.mcp_server --db ./.data/mcp.db
 ```
 
 在 DSH 的 profile patch 里插入 `@deepseek-ai/dsh-mcp-client` 一行即可接入；Windows
-上要显式传 `SYSTEMROOT`、`PATH` 等系统变量，否则搜索引擎会失败。配置示例、工具表
+上要显式传 `SYSTEMROOT`、`PATH` 等系统变量，否则搜索引擎会失败；设置
+`ARV_MCP_LLM_CONFIG=config/llm.toml` 后 MCP 的 `runtime_run` 也使用真实模型。配置示例、工具表
 与安全边界见 [docs/14-mcp-server.md](docs/14-mcp-server.md)，仓库内
 [dsh/agent-runtime-mcp/](dsh/agent-runtime-mcp/) 是可分发的 patch。
 
@@ -257,6 +259,7 @@ MCP 环境隔离、边界信封与时长预算等回归用例。
 | [docs/13-code-review.md](docs/13-code-review.md) | 代码审查与残余风险 |
 | [docs/14-mcp-server.md](docs/14-mcp-server.md) | 作为 MCP Server 接入宿主 |
 | [docs/15-p0-fixes.md](docs/15-p0-fixes.md) | P0 缺口修复记录（记忆/技能入口、信封、Restate 鉴权） |
+| [docs/16-p1-delivery.md](docs/16-p1-delivery.md) | P1 交付：真实模型、取消、原子配额、用量成本、MCP 资源 |
 | [docs/benchmark-report.md](docs/benchmark-report.md) | 评测报告 |
 
 ## 许可证
