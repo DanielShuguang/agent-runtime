@@ -1,5 +1,5 @@
-# ¿ÉÑ¡µÄ Restate ·şÎñ¶Ë£¨±¾»úÃ»ÓĞ Docker Ê±Î´ÑéÖ¤£»´¿±¾µØÄÚºË²»ĞèÒªËü£©¡£
-# ÓÃ·¨£ºdocker compose -f deploy/restate/docker-compose.yml up -d
+# å¯é€‰çš„ Restate æœåŠ¡ç«¯ï¼ˆæœ¬æœºæ²¡æœ‰ Docker æ—¶æœªéªŒè¯ï¼›çº¯æœ¬åœ°å†…æ ¸ä¸éœ€è¦å®ƒï¼‰ã€‚
+# ç”¨æ³•ï¼šdocker compose -f deploy/restate/docker-compose.yml up -d
 services:
   restate:
     image: docker.restate.dev/restatedev/restate:1.8.1

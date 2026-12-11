@@ -1,24 +1,24 @@
 #!/usr/bin/env bash
-# Ò»¼ü³õÊ¼»¯£º½¨ venv¡¢×°ÒÀÀµ¡¢Éú³É .env Óë .data¡¢´òÓ¡»·¾³¼ì²é¡£
-# ÊÊÓÃÓÚ Linux / macOS / WSL£»Windows ÓÃ scripts/bootstrap.ps1¡£
+# ä¸€é”®åˆå§‹åŒ–ï¼šå»º venvã€è£…ä¾èµ–ã€ç”Ÿæˆ .env ä¸ .dataã€æ‰“å°ç¯å¢ƒæ£€æŸ¥ã€‚
+# é€‚ç”¨äº Linux / macOS / WSLï¼›Windows ç”¨ scripts/bootstrap.ps1ã€‚
 #
-# ÓÃ·¨£ºbash scripts/bootstrap.sh
+# ç”¨æ³•ï¼šbash scripts/bootstrap.sh
 set -euo pipefail
 root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$root"
 
 PYTHON="${PYTHON:-python3}"
 if [ ! -d .venv ]; then
-  echo "== ´´½¨ .venv =="
+  echo "== åˆ›å»º .venv =="
   "$PYTHON" -m venv .venv
 fi
 python="$root/.venv/bin/python"
-echo "== °²×°ÏîÄ¿Óë¿ª·¢ÒÀÀµ =="
+echo "== å®‰è£…é¡¹ç›®ä¸å¼€å‘ä¾èµ– =="
 "$python" -m pip install --upgrade pip --quiet
 "$python" -m pip install -e ".[dev]" --quiet
-echo "== Éú³É±¾µØÅäÖÃ =="
+echo "== ç”Ÿæˆæœ¬åœ°é…ç½® =="
 "$python" -m agent_runtime.cli init
-echo "== »·¾³¼ì²é =="
+echo "== ç¯å¢ƒæ£€æŸ¥ =="
 "$python" -m agent_runtime.cli doctor --check-restate || true
 echo
-echo "Íê³É¡£¼¤»îĞéÄâ»·¾³£ºsource .venv/bin/activate"
+echo "å®Œæˆã€‚æ¿€æ´»è™šæ‹Ÿç¯å¢ƒï¼šsource .venv/bin/activate"

@@ -1,4 +1,4 @@
-# Unix ±ã½İÈë¿Ú£»Windows ÇëÓÃ scripts/*.ps1¡£
+# Unix ä¾¿æ·å…¥å£ï¼›Windows è¯·ç”¨ scripts/*.ps1ã€‚
 .PHONY: bootstrap test lint bench run
 
 bootstrap:
@@ -14,4 +14,4 @@ bench:
 	.venv/bin/python -m agent_runtime.cli bench --out docs/benchmark-report.md
 
 run:
-	.venv/bin/python -m agent_runtime.cli run "ÑİÊ¾ÈÎÎñ" --db .data/audit.db
+	.venv/bin/python -m agent_runtime.cli run "æ¼”ç¤ºä»»åŠ¡" --token "$${ARV_TOKEN:?è¯·å…ˆ useradd å¹¶ export ARV_TOKEN=<ä»¤ç‰Œ>}" --db .data/audit.db

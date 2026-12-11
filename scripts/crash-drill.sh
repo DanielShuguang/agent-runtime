@@ -1,17 +1,17 @@
 #!/usr/bin/env bash
-# ±ÀÀ£ÑİÁ·£º½ø³ÌÔÚ¸±×÷ÓÃĞ´¿âºó±ÀÀ££¬»Ö¸´ºó²»ÖØ¸´²úÉú¸±×÷ÓÃ¡£
-# ÓÃ·¨£ºbash scripts/crash-drill.sh
+# å´©æºƒæ¼”ç»ƒï¼šè¿›ç¨‹åœ¨å‰¯ä½œç”¨å†™åº“åå´©æºƒï¼Œæ¢å¤åä¸é‡å¤äº§ç”Ÿå‰¯ä½œç”¨ã€‚
+# ç”¨æ³•ï¼šbash scripts/crash-drill.sh
 set -euo pipefail
 root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$root"
 python="$root/.venv/bin/python"
 if [ ! -x "$python" ]; then
-  echo "ÕÒ²»µ½ $python£¬ÇëÏÈÔËĞĞ bash scripts/bootstrap.sh" >&2
+  echo "æ‰¾ä¸åˆ° $pythonï¼Œè¯·å…ˆè¿è¡Œ bash scripts/bootstrap.sh" >&2
   exit 1
 fi
 if curl -fsS --max-time 2 http://localhost:9070/health >/dev/null 2>&1; then
-  echo "  [ok] restate admin ½¡¿µ"
+  echo "  [ok] restate admin å¥åº·"
 else
-  echo "  [!] restate Î´ÔËĞĞ£¨±¾µØÑİÁ·²»ĞèÒª£©"
+  echo "  [!] restate æœªè¿è¡Œï¼ˆæœ¬åœ°æ¼”ç»ƒä¸éœ€è¦ï¼‰"
 fi
 exec "$python" -m pytest tests/test_runtime.py -o addopts="" -q -k real_process_crash

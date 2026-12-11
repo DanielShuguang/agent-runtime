@@ -1,21 +1,21 @@
-# Ò»¼ü³õÊ¼»¯£º½¨ venv¡¢×°ÒÀÀµ¡¢Éú³É .env Óë .data¡¢´òÓ¡»·¾³¼ì²é¡£
-# ÊÊÓÃÓÚ Windows PowerShell£»Linux/macOS/WSL ÓÃ scripts/bootstrap.sh¡£
+# ä¸€é”®åˆå§‹åŒ–ï¼šå»º venvã€è£…ä¾èµ–ã€ç”Ÿæˆ .env ä¸ .dataã€æ‰“å°ç¯å¢ƒæ£€æŸ¥ã€‚
+# é€‚ç”¨äº Windows PowerShellï¼›Linux/macOS/WSL ç”¨ scripts/bootstrap.shã€‚
 #
-# ÓÃ·¨£ºpwsh scripts/bootstrap.ps1
+# ç”¨æ³•ï¼špwsh scripts/bootstrap.ps1
 $ErrorActionPreference = "Stop"
 $root = Split-Path -Parent $PSScriptRoot
 Set-Location $root
 
 if (-not (Test-Path ".venv")) {
-    Write-Host "== ´´½¨ .venv ==" -ForegroundColor Cyan
+    Write-Host "== åˆ›å»º .venv ==" -ForegroundColor Cyan
     py -m venv .venv
 }
 $python = Join-Path $root ".venv\Scripts\python.exe"
-Write-Host "== °²×°ÏîÄ¿Óë¿ª·¢ÒÀÀµ ==" -ForegroundColor Cyan
+Write-Host "== å®‰è£…é¡¹ç›®ä¸å¼€å‘ä¾èµ– ==" -ForegroundColor Cyan
 & $python -m pip install --upgrade pip --quiet
 & $python -m pip install -e ".[dev]" --quiet
-Write-Host "== Éú³É±¾µØÅäÖÃ ==" -ForegroundColor Cyan
+Write-Host "== ç”Ÿæˆæœ¬åœ°é…ç½® ==" -ForegroundColor Cyan
 & $python -m agent_runtime.cli init
-Write-Host "== »·¾³¼ì²é ==" -ForegroundColor Cyan
+Write-Host "== ç¯å¢ƒæ£€æŸ¥ ==" -ForegroundColor Cyan
 & $python -m agent_runtime.cli doctor --check-restate
-Write-Host "Íê³É¡£¼¤»îĞéÄâ»·¾³£º.venv\Scripts\Activate.ps1" -ForegroundColor Green
+Write-Host "å®Œæˆã€‚æ¿€æ´»è™šæ‹Ÿç¯å¢ƒï¼š.venv\Scripts\Activate.ps1" -ForegroundColor Green

@@ -1,21 +1,21 @@
 #!/usr/bin/env bash
-# ¿ª·¢¼ì²é£º¾²Ì¬¼ì²é + È«Á¿²âÊÔ£¨Linux / macOS / WSL£©¡£
+# å¼€å‘æ£€æŸ¥ï¼šé™æ€æ£€æŸ¥ + å…¨é‡æµ‹è¯•ï¼ˆLinux / macOS / WSLï¼‰ã€‚
 #
-# ÓÃ·¨£º
+# ç”¨æ³•ï¼š
 #   bash scripts/dev.sh
-#   bash scripts/dev.sh --no-install   # Ö»ÅÜ¼ì²é£¬²»×°ÒÀÀµ
+#   bash scripts/dev.sh --no-install   # åªè·‘æ£€æŸ¥ï¼Œä¸è£…ä¾èµ–
 set -euo pipefail
 root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$root"
 python="$root/.venv/bin/python"
 if [ ! -x "$python" ]; then
-  echo "ÕÒ²»µ½ $python£¬ÇëÏÈÔËĞĞ bash scripts/bootstrap.sh" >&2
+  echo "æ‰¾ä¸åˆ° $pythonï¼Œè¯·å…ˆè¿è¡Œ bash scripts/bootstrap.sh" >&2
   exit 1
 fi
 if [ "${1:-}" != "--no-install" ]; then
   "$python" -m pip install -e ".[dev]" --quiet
 fi
-echo "== ¾²Ì¬¼ì²é =="
+echo "== é™æ€æ£€æŸ¥ =="
 "$python" -m ruff check src tests scripts
-echo "== È«Á¿²âÊÔ =="
+echo "== å…¨é‡æµ‹è¯• =="
 exec "$python" -m pytest -o addopts="" -q
