@@ -52,6 +52,38 @@ class Envelope:
                 f"步数 {steps} 超过信封上限 {self.max_steps_per_run}；超限请先评估架构（docs/00）"
             )
 
+    def check_new_tenant(self, *, users: int, orgs: int, user_exists: bool, org_exists: bool) -> None:
+        """校验新增用户/组织是否仍在信封内；已存在的租户不占新名额。"""
+        if not user_exists and users >= self.max_users:
+            raise ValueError(
+                f"用户数已达信封上限 {self.max_users}；新增用户需要重新评估架构（docs/00）"
+            )
+        if not org_exists and orgs >= self.max_orgs:
+            raise ValueError(
+                f"组织数已达信封上限 {self.max_orgs}；新增组织需要重新评估架构（docs/00）"
+            )
+
+    def check_tools(self, count: int) -> None:
+        """校验单次运行可用的工具数量。"""
+        if count > self.max_tools:
+            raise ValueError(
+                f"可用工具 {count} 个超过信封上限 {self.max_tools}；请收窄工具集（docs/00）"
+            )
+
+    def check_mcp_servers(self, count: int) -> None:
+        """校验接入的 MCP server 数量。"""
+        if count > self.max_mcp_servers:
+            raise ValueError(
+                f"MCP server {count} 个超过信封上限 {self.max_mcp_servers}；请拆分部署（docs/00）"
+            )
+
+    def check_runs_per_day(self, used: int) -> None:
+        """校验当天已创建的 run 数（UTC 自然日）。"""
+        if used >= self.max_runs_per_day:
+            raise ValueError(
+                f"今日 run 数已达信封上限 {self.max_runs_per_day}；请扩容或次日再试（docs/00）"
+            )
+
 
 def _env_int(name: str, default: object) -> int:
     """读取整数环境变量；为空用默认值，非法值给出中文错误而不是裸 ValueError。"""

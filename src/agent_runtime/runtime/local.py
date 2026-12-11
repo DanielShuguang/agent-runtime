@@ -12,6 +12,7 @@ import time
 import uuid
 from collections.abc import Mapping
 from dataclasses import dataclass
+from datetime import UTC, datetime
 from typing import Any
 
 from ..audit.db import Database
@@ -84,6 +85,7 @@ class LocalRuntime:
         )
         #: 测试钩子：按用户构造网关（例如包一层"调用后崩溃"的故障网关）。
         self.gateway_factory = gateway_factory
+        self.config.envelope.check_tools(len(self.gateway.allowed))
 
     # ---- 构造只读视图 -------------------------------------------------------
 
@@ -129,6 +131,7 @@ class LocalRuntime:
         user = self._authenticate(user_id, org_id)
         # 计划还没生成，先按 1 步预检信封；生成计划后再按真实步数校验一次。
         self.config.envelope.check_run(steps=1, user_id=user.id, org_id=user.org_id)
+        self._check_tenant_envelope(user)
         record_once(
             self.ledger,
             run_id,
@@ -276,6 +279,21 @@ class LocalRuntime:
 
     # ---- 内部 ---------------------------------------------------------------
 
+    def _check_tenant_envelope(self, user: User) -> None:
+        """提交前校验用户/组织/每日 run 数，避免信封只写在文档里。"""
+        envelope = self.config.envelope
+        rows = self.db.query("SELECT COUNT(DISTINCT user_id) AS u, COUNT(DISTINCT org_id) AS o FROM runs")
+        users = int(rows[0]["u"]) if rows else 0
+        orgs = int(rows[0]["o"]) if rows else 0
+        user_exists = bool(self.db.query("SELECT 1 FROM runs WHERE user_id = ? LIMIT 1", (user.id,)))
+        org_exists = bool(self.db.query("SELECT 1 FROM runs WHERE org_id = ? LIMIT 1", (user.org_id,)))
+        envelope.check_new_tenant(
+            users=users, orgs=orgs, user_exists=user_exists, org_exists=org_exists
+        )
+        day_start = datetime.now(UTC).strftime("%Y-%m-%dT00:00:00.000Z")
+        today = self.db.query("SELECT COUNT(*) AS n FROM runs WHERE created_at >= ?", (day_start,))
+        envelope.check_runs_per_day(int(today[0]["n"]) if today else 0)
+
     def _authenticate(self, user_id: str, org_id: str) -> User:
         """没有注册表时按"单用户开发模式"放行；有注册表时严格认证。"""
         if self.registry is None:
@@ -290,6 +308,7 @@ class LocalRuntime:
         if self.registry is None:
             return self.gateway
         allowed = self.registry.allowed_tools(user, available=self.gateway.tools)
+        self.config.envelope.check_tools(len(allowed))
         if self.gateway_factory is not None:
             return self.gateway_factory(allowed, user)
         return Gateway(

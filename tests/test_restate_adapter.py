@@ -37,6 +37,7 @@ from agent_runtime.runtime.restate_app import (
 from agent_runtime.runtime.workflows import RunRequest, RuntimeDeps
 from agent_runtime.tools.builtin import BUILTIN_TOOLS
 from agent_runtime.tools.gateway import Gateway, ToolSpec
+from agent_runtime.tools.permissions import Role, User, UserRegistry
 
 
 class FakePromise:
@@ -589,3 +590,84 @@ def test_approve_handler_rejects_invalid_payload(payload: Any) -> None:
             await restate_app.agent_run.approve(FakeContext(), payload)
 
     asyncio.run(scenario())
+
+
+def test_run_rejects_missing_or_invalid_token_when_registry_configured(
+    tmp_path: Path,
+) -> None:
+    registry = UserRegistry()
+    token = registry.add_user(User("alice", "default", Role.OPERATOR, "Alice"))
+    deps = build_deps(
+        Config(database_url=f"sqlite:///{tmp_path / 'auth.db'}"),
+        registry=registry,
+    )
+    req = RunRequest("run_auth", "任务", "spoof", "default", token="")
+    out = asyncio.run(run_agent_restate(FakeContext(), req, deps))
+    assert out["status"] == "rejected"
+    assert "token" in out["error"]
+    assert deps.ledger.state("run_auth").event_count == 0
+
+    req = RunRequest("run_auth", "任务", "spoof", "default", token="bad-token")
+    out = asyncio.run(run_agent_restate(FakeContext(), req, deps))
+    assert out["status"] == "rejected"
+    assert token  # 合法 token 已生成，只是本次故意用错
+    deps.ledger.db.close()
+
+
+def test_run_rejects_org_mismatch_when_registry_configured(tmp_path: Path) -> None:
+    registry = UserRegistry()
+    token = registry.add_user(User("alice", "org-a", Role.OPERATOR, "Alice"))
+    deps = build_deps(
+        Config(database_url=f"sqlite:///{tmp_path / 'auth-org.db'}"),
+        registry=registry,
+    )
+    req = RunRequest("run_auth_org", "任务", "alice", "org-b", token=token)
+    out = asyncio.run(run_agent_restate(FakeContext(), req, deps))
+    assert out["status"] == "rejected"
+    assert "组织" in out["error"]
+    deps.ledger.db.close()
+
+
+def test_approve_requires_operator_role_when_registry_configured(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    registry = UserRegistry()
+    viewer_token = registry.add_user(User("viewer", "default", Role.VIEWER, "Viewer"))
+    deps = build_deps(
+        Config(database_url=f"sqlite:///{tmp_path / 'approve-auth.db'}", approval_timeout_s=60),
+        approval=True,
+        registry=registry,
+    )
+    run_id = "run_approve_auth"
+    plan = ScriptedPlanner(with_approval=True).plan("审批鉴权")
+    deps.ledger.append(run_id, EventType.RUN_CREATED, {"task": "t", "user_id": "viewer", "org_id": "default"})
+    deps.ledger.append(run_id, EventType.RUN_CLAIMED, {"fence": 1, "worker": "test"})
+    deps.ledger.append(
+        run_id,
+        EventType.PLAN_READY,
+        {"plan": [step.as_dict() for step in plan.steps], "model": "scripted", "harness": "test"},
+    )
+    deps.ledger.append(
+        run_id,
+        EventType.APPROVAL_REQUESTED,
+        {"step_id": "s4", "action": "send_email", "risk": "high"},
+    )
+    monkeypatch.setattr(restate_app.agent_run, "_deps", deps, raising=False)
+
+    async def scenario() -> None:
+        with pytest.raises(restate_app.TerminalError, match="无权审批"):
+            await restate_app.agent_run.approve(
+                FakeContext(key=run_id),
+                {
+                    "run_id": run_id,
+                    "step_id": "s4",
+                    "decision": "approved",
+                    "by": "viewer",
+                    "token": viewer_token,
+                },
+            )
+
+    try:
+        asyncio.run(scenario())
+    finally:
+        deps.ledger.db.close()

@@ -20,9 +20,11 @@ from dataclasses import dataclass
 from typing import Any
 
 from ..audit.ledger import Ledger
+from ..config import Envelope
 from ..domain.events import EventType, InvariantError
 from ..domain.state import STEP_DONE, STEP_FAILED, RunState
 from ..tools.gateway import Gateway
+from .budget import budget_payload
 from .gates import await_approval
 from .planner import Plan, validate_plan
 from .recording import record_once
@@ -45,6 +47,9 @@ class RuntimeDeps:
     memory_prompt: str = ""
     #: 命中的技能包提示块；与长期记忆一起作为"参考资料"交给规划器。
     skills_prompt: str = ""
+    #: 长期记忆与技能库（Restate 适配层按请求渲染提示块）。
+    memory: Any = None
+    skills: Any = None
 
 
 @dataclass(slots=True)
@@ -55,6 +60,8 @@ class RunRequest:
     task: str
     user_id: str
     org_id: str
+    #: Restate 入口用；本地入口在 LocalRuntime 里已完成鉴权，不需要再传。
+    token: str = ""
 
     def as_dict(self) -> dict[str, str]:
         return {
@@ -63,6 +70,31 @@ class RunRequest:
             "user_id": self.user_id,
             "org_id": self.org_id,
         }
+
+
+def _budget_stop(deps: RuntimeDeps, run_id: str) -> dict[str, Any] | None:
+    """超过信封时长就写审计并终止；返回终止摘要，未超限返回 None。"""
+    envelope = getattr(getattr(deps, "config", None), "envelope", None) or Envelope()
+    payload = budget_payload(deps.ledger, run_id, envelope.max_run_seconds)
+    if payload is None:
+        return None
+    record_once(
+        deps.ledger,
+        run_id,
+        EventType.BUDGET_EXCEEDED,
+        payload,
+        match={"reason": payload["reason"]},
+        actor="runtime",
+    )
+    record_once(
+        deps.ledger,
+        run_id,
+        EventType.RUN_FAILED,
+        {"error": str(payload["message"]), "reason": "budget_exceeded"},
+        match={"reason": "budget_exceeded"},
+        actor="runtime",
+    )
+    return summarize(deps.ledger.state(run_id))
 
 
 def summarize(state: RunState) -> dict[str, Any]:
@@ -225,6 +257,9 @@ async def run_agent(ctx: Any, req: Mapping[str, Any] | RunRequest, deps: Runtime
 
     for raw in steps:
         step_id = str(raw.get("step_id", ""))
+        stopped = _budget_stop(deps, run_id)
+        if stopped is not None:
+            return stopped
         step_state = state.steps.get(step_id)
         if step_state is not None and step_state.status == STEP_DONE:
             continue
@@ -280,6 +315,9 @@ async def run_agent(ctx: Any, req: Mapping[str, Any] | RunRequest, deps: Runtime
             return summarize(deps.ledger.state(run_id))
         # 立即刷新投影，下一步的参数解析能引用刚完成的结果。
         state = deps.ledger.state(run_id)
+        stopped = _budget_stop(deps, run_id)
+        if stopped is not None:
+            return stopped
 
     record_once(
         deps.ledger,

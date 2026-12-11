@@ -31,8 +31,10 @@ from .eval.datasets import ALL_TASKS
 from .eval.local_adapter import LocalHarnessAdapter, offline_tool_specs
 from .eval.runner import compare, summarize, to_markdown
 from .llm import LLMCallError, LLMConfigError, build_llm, load_llm_config, redact
+from .memory.store import SqliteMemoryStore
 from .runtime.local import LocalRuntime, RuntimeOptions
 from .runtime.planner import LLMPlanner, PlanRejected, ScriptedPlanner
+from .runtime.skills import SkillLibrary, default_skills_dir, load_skill_dir
 from .tools.builtin import BUILTIN_TOOLS
 from .tools.gateway import Gateway, call_key
 from .tools.permissions import Role, User, UserRegistry
@@ -98,6 +100,8 @@ def _open_runtime(
         side_effects=store,
         timeout_s=config.step_timeout_s,
     )
+    skills_dir = default_skills_dir()
+    skills = SkillLibrary(load_skill_dir(skills_dir)) if skills_dir.is_dir() else SkillLibrary({})
     return LocalRuntime(
         db,
         planner=planner,
@@ -109,6 +113,8 @@ def _open_runtime(
             tool_timeout_s=config.step_timeout_s,
         ),
         side_effects=store,
+        memory=SqliteMemoryStore(db),
+        skills=skills,
     )
 
 

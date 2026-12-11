@@ -29,6 +29,8 @@ from ..domain.events import EventType
 from ..domain.state import STATUS_WAITING_APPROVAL
 from ..tools.builtin import BUILTIN_TOOLS
 from ..tools.gateway import Gateway, ToolError, call_key
+from ..tools.permissions import UserRegistry
+from .budget import budget_payload
 from .planner import ScriptedPlanner, validate_plan
 from .recording import find_matching, record_once
 from .steps import StepError, args_digest, resolve_args
@@ -147,6 +149,8 @@ def build_deps(
     approval: bool = False,
     slow_seconds: float = 0.0,
     slow_steps: int = 6,
+    memory: Any = None,
+    skills: Any = None,
 ) -> RuntimeDeps:
     """装配默认依赖：SQLite ledger + 内建工具 + 脚本规划器。
 
@@ -185,6 +189,19 @@ def build_deps(
         planner = _SlowPlanner(seconds=float(slow_seconds), steps=max(1, int(slow_steps)))
     elif planner is None:
         planner = ScriptedPlanner(with_approval=approval)
+    if memory is None and os.environ.get("ARV_RESTATE_MEMORY", "1").strip().lower() not in {
+        "0",
+        "false",
+        "no",
+    }:
+        from ..memory.store import SqliteMemoryStore
+
+        memory = SqliteMemoryStore(database)
+    if skills is None:
+        from .skills import SkillLibrary, default_skills_dir, load_skill_dir
+
+        skills_dir = default_skills_dir()
+        skills = SkillLibrary(load_skill_dir(skills_dir)) if skills_dir.is_dir() else SkillLibrary({})
     return RuntimeDeps(
         ledger=ledger,
         gateway=gateway,
@@ -192,6 +209,8 @@ def build_deps(
         approval_timeout_s=float(cfg.approval_timeout_s),
         registry=registry,
         config=cfg,
+        memory=memory,
+        skills=skills,
     )
 
 
@@ -256,7 +275,7 @@ def _env_int(name: str, default: int) -> int:
         return default
 
 
-def _ensure_started(ledger: Any, req: RunRequest, planner: Any) -> dict[str, Any]:
+def _ensure_started(ledger: Any, req: RunRequest, deps: RuntimeDeps) -> dict[str, Any]:
     """幂等地补记“开始执行”事件，并返回计划内容。
 
     这是 ``plan`` 这个 durable action 的实现体：它可能因重试被再次执行，因此
@@ -291,7 +310,21 @@ def _ensure_started(ledger: Any, req: RunRequest, planner: Any) -> dict[str, Any
             "harness": payload.get("harness"),
         }
 
-    plan = planner.plan(req.task)
+    planner = deps.planner
+    context_parts: list[str] = []
+    if deps.memory is not None:
+        rendered = deps.memory.format_for_prompt(req.org_id, req.user_id, limit=5)
+        if rendered:
+            context_parts.append(rendered)
+    if deps.skills is not None:
+        matched = deps.skills.prompt_block(req.task)
+        if matched:
+            context_parts.append(matched)
+    context = "\n\n".join(context_parts)
+    if context and hasattr(planner, "plan_with_context"):
+        plan = planner.plan_with_context(req.task, context, user_id=req.user_id)
+    else:
+        plan = planner.plan(req.task)
     if inspect.isawaitable(plan):
         raise TerminalError(
             "Restate 适配层暂不支持 async planner：规划结果会进入 journal，必须同步且确定性"
@@ -466,6 +499,32 @@ async def _execute_tool_step(
     return await adapter.run(f"result:{step_id}", result_action)
 
 
+def _restate_budget_stop(deps: RuntimeDeps, run_id: str) -> dict[str, Any] | None:
+    """Restate 入口的时长熔断：与本地内核共用同一判定函数与事件。"""
+    envelope = getattr(getattr(deps, "config", None), "envelope", None)
+    limit = getattr(envelope, "max_run_seconds", 0)
+    payload = budget_payload(deps.ledger, run_id, limit)
+    if payload is None:
+        return None
+    record_once(
+        deps.ledger,
+        run_id,
+        EventType.BUDGET_EXCEEDED,
+        payload,
+        match={"reason": payload["reason"]},
+        actor="runtime",
+    )
+    record_once(
+        deps.ledger,
+        run_id,
+        EventType.RUN_FAILED,
+        {"error": str(payload["message"]), "reason": "budget_exceeded"},
+        match={"reason": "budget_exceeded"},
+        actor="runtime",
+    )
+    return summarize(deps.ledger.state(run_id))
+
+
 async def run_agent_restate(ctx: Any, req: RunRequest, deps: RuntimeDeps) -> dict[str, Any]:
     """在 Restate 上下文中执行状态机，且**控制流只由 journal 决定**。
 
@@ -484,8 +543,24 @@ async def run_agent_restate(ctx: Any, req: RunRequest, deps: RuntimeDeps) -> dic
     """
 
     adapter = ctx if isinstance(ctx, RestateDurableContext) else RestateDurableContext(ctx)
+    if deps.registry is not None:
+        user = deps.registry.authenticate(req.token)
+        if user is None:
+            return {
+                "run_id": req.run_id,
+                "status": "rejected",
+                "error": "token 无效或缺失：Restate 入口已启用用户文件鉴权",
+            }
+        if req.org_id and req.org_id != user.org_id:
+            return {
+                "run_id": req.run_id,
+                "status": "rejected",
+                "error": f"请求组织 {req.org_id!r} 与 token 所属组织 {user.org_id!r} 不一致",
+            }
+        req.user_id = user.id
+        req.org_id = user.org_id
     plan_payload = await adapter.run(
-        "plan", lambda: _ensure_started(deps.ledger, req, deps.planner)
+        "plan", lambda: _ensure_started(deps.ledger, req, deps)
     )
     # 计划以审计账本中的 plan.ready 为准：它由同一个 durable action 幂等写入，
     # 重放时即使 journal 值形状异常，也不会让控制流分叉。
@@ -515,6 +590,9 @@ async def run_agent_restate(ctx: Any, req: RunRequest, deps: RuntimeDeps) -> dic
                 return {"final": True}
 
             results[step_id] = await adapter.run(f"result:{step_id}", finalize_action)
+            stopped = _restate_budget_stop(deps, req.run_id)
+            if stopped is not None:
+                return stopped
             continue
 
         try:
@@ -535,6 +613,9 @@ async def run_agent_restate(ctx: Any, req: RunRequest, deps: RuntimeDeps) -> dic
         if result is None and deps.ledger.state(req.run_id).is_terminal:
             return summarize(deps.ledger.state(req.run_id))
         results[step_id] = result
+        stopped = _restate_budget_stop(deps, req.run_id)
+        if stopped is not None:
+            return stopped
 
     record_once(
         deps.ledger,
@@ -595,11 +676,18 @@ if restate is not None:
                 }
                 slow_seconds = _env_float("ARV_RESTATE_SLOW_SECONDS", 0.0)
                 slow_steps = _env_int("ARV_RESTATE_SLOW_STEPS", 6)
+                users_file = os.environ.get("ARV_RESTATE_USERS") or os.environ.get("ARV_USERS_FILE")
+                registry = (
+                    UserRegistry.load(users_file)
+                    if users_file and os.path.exists(users_file)
+                    else None
+                )
                 self._deps = build_deps(
                     self._config,
                     approval=approval,
                     slow_seconds=slow_seconds,
                     slow_steps=slow_steps,
+                    registry=registry,
                 )
             return self._deps
 
@@ -629,6 +717,7 @@ if restate is not None:
                 task=task,
                 user_id=str(req.get("user_id") or "restate"),
                 org_id=str(req.get("org_id") or self._config.org_id),
+                token=str(req.get("token") or ""),
             )
             return await run_agent_restate(ctx, request, self.dependencies())
 
@@ -659,7 +748,19 @@ if restate is not None:
                 raise TerminalError("approve 请求缺少 run_id（或无法从 workflow key 推断）")
 
             deps = self.dependencies()
-            _validate_approve(deps.ledger, run_id, step_id, payload)
+            state = _validate_approve(deps.ledger, run_id, step_id, payload)
+            if deps.registry is not None:
+                token = str(payload.get("token") or "")
+                user = deps.registry.authenticate(token)
+                if user is None:
+                    raise TerminalError("token 无效或缺失：Restate 审批已启用用户文件鉴权")
+                if user.org_id != state.org_id:
+                    raise TerminalError(
+                        f"审批人组织 {user.org_id!r} 与 run 的组织 {state.org_id!r} 不一致"
+                    )
+                if not deps.registry.can_approve(user):
+                    raise TerminalError(f"用户 {user.id} 的角色 {user.role} 无权审批")
+                payload = {**payload, "by": user.id, "org_id": user.org_id}
 
             signal_name = f"approve:{step_id}"
             promise = ctx.promise(signal_name)

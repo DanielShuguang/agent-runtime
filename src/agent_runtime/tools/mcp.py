@@ -25,6 +25,7 @@ from collections.abc import Awaitable, Callable, Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any, Protocol
 
+from ..config import Envelope
 from .gateway import ToolSpec
 
 # MCP 2024-11-05 是当前主流 server 的基线协议；升级协议需要同步改 stub 与测试。
@@ -654,6 +655,7 @@ async def discover_servers(
     """
     if not adapters:
         return [], []
+    Envelope().check_mcp_servers(len(adapters))
     results = await asyncio.gather(
         *(adapter.discover() for adapter in adapters), return_exceptions=True
     )

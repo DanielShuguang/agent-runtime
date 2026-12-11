@@ -227,16 +227,17 @@ bash scripts/dev.sh          # ruff + 全量 pytest
 .venv/bin/python -m pytest -o addopts="" -q
 ```
 
-当前基线：**228 项测试**、ruff 全绿；含真实子进程崩溃、并发账本、SSRF/头注入、
-MCP 环境隔离等回归用例。
+当前基线：**242 项测试**、ruff 全绿；含真实子进程崩溃、并发账本、SSRF/头注入、
+MCP 环境隔离、边界信封与时长预算等回归用例。
 
 ## 已知边界
 
 - 单实例设计；多副本/多 worker 不在当前范围。
-- 配额只有步数一项在执行期强制，其他信封项仍是校验占位。
+- 信封七条均已接入执行点，但用户/组织/每日配额是单进程内“先查后写”，多实例下不保证严格。
 - 工具超时属于"未知态"：调用可能已成功但结果未落账，生产接入应给工具补查询接口。
 - MCP 工具默认不强制审批，审批与否由计划与角色决定（见 docs/11 订正）。
 - 默认不接真实模型；`bench` 的两个 adapter 是同一实现的两种 harness 变体。
+- Restate 入口目前只做鉴权与时长预算，用户/组织/每日配额仍只在本地内核强制。
 
 ## 文档
 
@@ -255,6 +256,7 @@ MCP 环境隔离等回归用例。
 | [docs/11-acceptance.md](docs/11-acceptance.md) | 需求验收证据 |
 | [docs/13-code-review.md](docs/13-code-review.md) | 代码审查与残余风险 |
 | [docs/14-mcp-server.md](docs/14-mcp-server.md) | 作为 MCP Server 接入宿主 |
+| [docs/15-p0-fixes.md](docs/15-p0-fixes.md) | P0 缺口修复记录（记忆/技能入口、信封、Restate 鉴权） |
 | [docs/benchmark-report.md](docs/benchmark-report.md) | 评测报告 |
 
 ## 许可证

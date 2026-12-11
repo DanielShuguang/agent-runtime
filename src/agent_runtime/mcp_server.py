@@ -265,7 +265,9 @@ def _build_gateway() -> Gateway:
     return Gateway(tools, allowed=frozenset(tools), timeout_s=600.0)
 
 
-def _open_runtime(db_path: Path, *, approval: bool, users_file: str | None) -> LocalRuntime:
+def _open_runtime(
+    db_path: Path, *, approval: bool, users_file: str | None, skills_dir: Path
+) -> LocalRuntime:
     db_path.parent.mkdir(parents=True, exist_ok=True)
     db = Database(f"sqlite:///{db_path.as_posix()}")
     registry = UserRegistry.load(users_file) if users_file else None
@@ -275,6 +277,8 @@ def _open_runtime(db_path: Path, *, approval: bool, users_file: str | None) -> L
         gateway=_build_gateway(),
         registry=registry,
         options=RuntimeOptions(tool_timeout_s=600.0),
+        memory=SqliteMemoryStore(db),
+        skills=_skills_library(skills_dir),
     )
 
 
@@ -417,7 +421,9 @@ async def _dispatch(
         return _dispatch_skills(name, args, skills_dir)
 
     approval = bool(args.get("approval", False))
-    runtime = _open_runtime(db_path, approval=approval, users_file=users_file)
+    runtime = _open_runtime(
+        db_path, approval=approval, users_file=users_file, skills_dir=skills_dir
+    )
     try:
         if name == "runtime_run":
             task = str(args.get("task") or "").strip()
