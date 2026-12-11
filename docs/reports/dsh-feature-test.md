@@ -14,6 +14,7 @@
 | 审批通过 | `runtime_run(approval=true)` → `runtime_approve(approved)` | waiting(13) → completed(19)，`run_e873ba6fb93b` |
 | 审批拒绝 | 同上，decision=rejected | cancelled，s4 failed，15 事件，`run_11cafd30c440` |
 | 跨进程恢复 | DSH 中 waiting，另起 CLI 进程 `approve` | completed(19)，重放 s1–s3 未重复调用工具，`run_59899b3448de` |
+| MCP 进程崩溃恢复 | waiting(13) 时杀掉 MCP server，重启后在同一 DSH 会话批准 | completed(19)，tool_calls=4，未重复调用工具，`run_3c2034ea129b` |
 | 幂等执行 | 对 completed 的 run 再次 `runtime_execute` | 仍 completed、17 事件，未新增事件 |
 | 重复 run_id | 同一 run_id 换任务提交；同任务重试 | 换任务报 `run_id 已存在且任务内容不同`；同任务返回原 run_id（幂等） |
 | 未知 run | inspect / verify / events / execute | 均返回 `run 不存在：...`（修复前 inspect 伪造 queued、verify 返回 ok=true） |
