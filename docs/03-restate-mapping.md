@@ -64,22 +64,22 @@ async def step(ctx, s):
 - 它是"这条账本没有被中间人补写"的可验证证据，评测里可以直接当断言用；
 - 链断裂能立刻定位到"哪一次 append 丢了"，这是双写问题的唯一可靠探针。
 
-代价：每次 append 多一次哈希计算（可忽略）。保留 v1 的实现即可。
+代价：每次 append 多一次哈希计算（可忽略）。保留当前实现即可。
 
-## 从 v1 搬什么、退什么
+## 模块取舍
 
-| v1 组件 | v2 处置 | 说明 |
+| 模块 | 处置 | 说明 |
 |---|---|---|
-| `domain/events.py`（93 行） | **搬**，精简事件类型 | 纯函数，无依赖 |
-| `domain/state.py`（197 行） | **搬**，删租约/心跳相关状态 | 折叠逻辑仍然是我们自己的 |
-| `store/event_store.py`（208 行） | **拆**：`append`/`verify_chain`/`rebuild_projection` 留；`acquire_lease`/`renew_lease`/`force_expire` **退役** | 租约交给 Restate |
-| `runtime/engine.py`（281 行） | **退役** | 控制流改由 `runtime/workflows.py` + `runtime/steps.py` 表达 |
-| `runtime/tools.py`（117 行） | **改造**为 `tools/gateway.py` | 保留 Schema 校验 + 幂等，加白名单/身份 |
-| `runtime/planner.py`（118 行） | **改造** | `ScriptedPlanner` 留作测试替身；补 `LLMPlanner` |
-| `store/db.py`（87 行） | **搬**，加 `org_id` 维度 | SQLite 起步，接口按 Postgres 设计 |
-| `cli.py`（342 行） | **重写**轻量版 | 命令面收窄 |
+| `domain/events.py` | 保留 | 纯函数、无依赖，事件类型精简 |
+| `domain/state.py` | 保留 | 折叠逻辑自有，删租约/心跳状态 |
+| 事件存储 | 拆分 | `append`/`verify_chain`/`rebuild_projection` 保留；租约相关退役 |
+| 控制流 | 重写 | 由 `runtime/workflows.py` + `runtime/steps.py` 表达 |
+| 工具调用 | 改造 | `tools/gateway.py`：保留 Schema 校验 + 幂等，加白名单/身份 |
+| planner | 扩展 | `ScriptedPlanner` 留作测试替身，补 `LLMPlanner` |
+| 数据库 | 保留 | 加 `org_id` 维度；SQLite 起步，接口按 Postgres 设计 |
+| CLI | 重写 | 命令面收窄到运行、审批、审计、评测 |
 
-预计净搬入约 **600–700 行**，新增 **1200–1600 行**（workflow/steps/gates/mcp/memory/eval）。
+代码量：核心域与账本约 600–700 行，工作流/网关/MCP/记忆/评测约 1200–1600 行。
 
 ## 需要现在就盯住的风险
 

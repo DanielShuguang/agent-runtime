@@ -71,8 +71,8 @@ Restate journal 是**执行日志**：它记录"这段代码执行到哪了"，�
 ### 3. 为什么不需要自己实现租约了
 
 Restate 的 Virtual Object / workflow key 天然对同一个 `run_id` 串行化：同一个 run 只有一个执行体在跑。
-v1 里手写的 `acquire_lease / renew_lease / force_expire / _assert_lease` 这套 208 行围栏机制，
-在 v2 里由底座保证（**但 fence 概念要保留在审计里**，用于回答"这次执行是第几次接管"）。
+早期手写的 `acquire_lease / renew_lease / force_expire / _assert_lease` 租约机制，
+现在由 durable 底座保证（**但 fence 仍保留在审计里**，用于回答“这次执行是第几次接管”）。
 
 ### 4. 为什么评测层要能替换 harness
 

@@ -1,0 +1,15 @@
+# 可选的 Restate 服务端（本机没有 Docker 时未验证；纯本地内核不需要它）。
+# 用法：docker compose -f deploy/restate/docker-compose.yml up -d
+services:
+  restate:
+    image: docker.restate.dev/restatedev/restate:1.8.1
+    command: ["--no-logo"]
+    ports:
+      - "8080:8080"   # ingress
+      - "9070:9070"   # admin
+      - "5122:5122"   # node
+    volumes:
+      - restate-data:/restate-data
+
+volumes:
+  restate-data:

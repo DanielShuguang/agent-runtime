@@ -1,18 +1,17 @@
 [project]
-name = "agent-runtime-v2"
+name = "agent-runtime"
 version = "0.1.0"
 description = "企业级 Agent Runtime：长任务、可恢复、可审计、可评测"
 requires-python = ">=3.11"
 dependencies = []
 
 [project.optional-dependencies]
-# 底座依赖故意做成可选：骨架阶段不装任何东西也能跑契约测试。
-# S1 验证通过后改为必选。
+# 只有连接真实 Restate 服务端时才需要；本地 durable 内核与默认测试不装它。
 restate = ["restate-sdk>=1.0"]
 dev = ["pytest>=8.0", "ruff>=0.6"]
 
 [project.scripts]
-arv2 = "agent_runtime_v2.cli:main"
+agent-runtime = "agent_runtime.cli:main"
 
 [build-system]
 requires = ["setuptools>=68"]

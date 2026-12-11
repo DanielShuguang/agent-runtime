@@ -1,96 +1,231 @@
-# agent-runtime-v2
+# Agent Runtime
 
-企业级 Agent Runtime —— 基于 Restate 持久化执行底座重建。
+一个可恢复、可审计、可评测的 Agent 执行运行时：任务被拆成计划步骤，每一步的
+意图与结果都写入哈希链账本；工具只经网关调用；进程崩溃后按账本恢复；审批挂起
+不占算力；同一套运行时可以用不同 harness 做对比评测。
 
-**状态：骨架（Skeleton，已验证可跑）。** 决策、接口、文档已就位；业务实现待填。
-骨架自检：14 个契约测试通过、`ruff` 无告警、三个 CLI 子命令可跑。
-从哪里继续：见 [HANDOFF.md](HANDOFF.md)。为什么重建：见 [docs/07-decisions.md](docs/07-decisions.md)。
+## 解决什么问题
 
-> 目标：让 Agent 跑 30 分钟以上不丢上下文、不重复副作用、不越权，
-> 并且能横向对比不同模型与 Harness 的效果。
+长任务（30 分钟以上）在真实环境里会遇到四类事故：
 
-## 为什么有 v2
+1. **进程崩溃**：邮件发出去了，但状态没落盘，恢复后重复发；
+2. **越权**：模型自己决定调用哪个工具，绕过了用户/组织/角色边界；
+3. **黑盒**：事后说不清"这一步到底执行了没有"；
+4. **不可比**：换了模型或框架，效果无法量化。
 
-v1（`E:\workspace\full-stack\agent-runtime`，1672 行 Python，纯标准库）已经把最难的三件事验证过了：
+本项目的回答是三条硬约束：
 
-| 不变量 | v1 的落点 |
+- **执行真相与审计真相分离**：执行状态由 durable 内核（本地 journal 或 Restate）决定，
+  审计账本只做单向补记，永不参与控制流；
+- **所有副作用两阶段**：先写 `tool.intent`（含内容哈希幂等键），再执行，再写
+  `tool.result`；恢复时以账本判定"是否已发生"；
+- **工具只走网关**：白名单 + 角色 + 超时 + 幂等 + 审计，缺一不可。
+
+## 核心能力
+
+| 能力 | 实现位置 | 验证方式 |
+|---|---|---|
+| 30 分钟以上长任务、崩溃恢复 | `runtime/local.py`、`runtime/restate_app.py` | `scripts/long_task.py`、`scripts/soak.py`、Restate 崩溃演练 |
+| MCP 工具与技能包 | `tools/mcp.py`、`runtime/skills.py` | `tests/test_mcp.py`、`tests/test_skills.py`、`scripts/mcp_smoke.py` |
+| 长期记忆（按组织/用户隔离） | `memory/store.py` | `tests/test_memory.py` |
+| 中断恢复与人工审批 | `audit/durable.py`、`runtime/gates.py` | `tests/test_runtime.py` 崩溃/审批用例 |
+| 用户权限隔离 | `tools/permissions.py`、`tools/gateway.py` | `tests/test_tools.py` |
+| 量化对比（模型 × harness） | `eval/` | `agent-runtime bench`、`scripts/bench_matrix.py` |
+
+边界信封（单实例）：≤50 用户 / 1 组织 / ≤10 工具或 ≤3 MCP server / 单任务
+≤100 步、≤2 小时 / 每日 ≤2000 任务。
+
+## 架构
+
+```
+CLI / Python API / Restate HTTP
+        │
+        ▼
+runtime/workflows.py      计划 → 每步 intent/call/result → 完成/失败
+        │  ├─ runtime/steps.py     参数解析、$from、错误分类
+        │  ├─ runtime/gates.py     审批 durable promise
+        │  └─ runtime/planner.py   确定性计划 / LLM 计划
+        ▼
+tools/gateway.py          白名单 + 角色 + 超时 + 幂等 + 去重
+        │
+        ▼
+tools/builtin.py · tools/mcp.py      真实副作用
+        │
+        ▼
+audit/ledger.py           哈希链审计（只追加，不参与控制流）
+audit/durable.py          本地 journal / 信号（可替换为 Restate）
+```
+
+两个真相：
+- **执行真相**：durable 内核的 journal，决定重放走哪条路径；
+- **审计真相**：哈希链账本，决定"发生过什么"，可独立校验。
+
+## 快速开始
+
+### 前置条件
+
+| 项 | 要求 |
 |---|---|
-| 事件溯源：append-only 账本 + 哈希链 | `store/event_store.py`（208 行） |
-| 租约 + fence：防脑裂，接管必须升 fence | `acquire_lease` / `_assert_lease`（engine） |
-| intent/result 两阶段 + 幂等键：副作用恰好一次 | `runtime/engine.py` + `side_effects` 表 |
+| Python | 3.11+（本机验证 3.12 / 3.14） |
+| 系统 | Windows 10+、Linux、macOS、WSL2 均可 |
+| Docker / Restate | 可选；不装也能跑本地 durable 内核 |
+| Node.js + npx | 可选；只在使用 stdio MCP server 时需要 |
 
-v2 换的是**执行底座**：持久化、重放、挂起恢复交给 Restate，自己只保留「语义层 + 审计层」。
-换来的收益不大（净省 7–10 人日），但换来三样东西：崩溃恢复不用自己调、挂起不烧算力、
-以及"审计账本"与"执行日志"彻底分开——后者正是 Benchmark 需要的那个切口。
+### Windows（PowerShell）
 
-## 六条需求 → 落点 → 验收
+```powershell
+pwsh scripts/bootstrap.ps1
+.\.venv\Scripts\agent-runtime.exe doctor --check-restate
+.\.venv\Scripts\agent-runtime.exe useradd --name 演示用户 --role operator `
+    --db .data\demo.db --users-file .data\users.json
+# 复制输出的 token，然后：
+.\.venv\Scripts\agent-runtime.exe run "Python 官方教程 入门" `
+    --token <token> --db .data\demo.db --users-file .data\users.json
+```
 
-| # | 需求 | v2 实现位置 | 验收方式 |
-|---|---|---|---|
-| 1 | 运行 30 分钟以上 | `runtime/workflows.py` + `runtime/steps.py` | 一个 ≥30 min 任务跑完；中途 `kill -9` 不丢上下文 |
-| 2 | MCP / Skills | `tools/mcp.py` + `tools/gateway.py` | 接真实 MCP server，工具清单动态加载，调用只经网关 |
-| 3 | 长期记忆 | `memory/store.py` | 先事实表 + 会话摘要，按 `user_id` 分区；每条可溯源到事件 |
-| 4 | 中断恢复 | Restate journal + `audit/ledger.py` | 重放不重执行；审计事件只追加一次 |
-| 5 | 用户权限隔离 | `config.py` + `tools/gateway.py` + 按用户凭据 | 越权工具调用被网关拒绝并留痕 |
-| 6 | Benchmark 量化 | `eval/runner.py` + `eval/scorers.py` | 同一任务集，≥2 模型 × ≥2 harness 出对比表 |
+### Linux / macOS
+
+```bash
+bash scripts/bootstrap.sh
+source .venv/bin/activate
+agent-runtime doctor --check-restate
+agent-runtime useradd --name 演示用户 --role operator --db .data/demo.db \
+    --users-file .data/users.json
+agent-runtime run "Python 官方教程 入门" --token <token> \
+    --db .data/demo.db --users-file .data/users.json
+```
+
+### WSL
+
+```bash
+cd /mnt/e/workspace/agent-runtime      # 换成你的项目路径
+bash scripts/bootstrap.sh
+.venv/bin/agent-runtime doctor
+```
+
+WSL 下建议把项目放在 Linux 文件系统（`~/src/...`）以获得更好的 SQLite 性能；
+放在 `/mnt/*` 时避免多进程同时写同一个库。
+
+### 不装依赖直接跑
+
+项目只依赖标准库，临时试用可以跳过安装：
+
+```bash
+PYTHONPATH=src python -m agent_runtime.cli plan --task "演示任务"
+# Windows: $env:PYTHONPATH="src"; python -m agent_runtime.cli plan --task "演示任务"
+```
+
+## 配置
+
+优先级：**真实环境变量 > `.env` > 内置默认值**。`agent-runtime init` 会生成
+`.env`（已被 `.gitignore` 忽略），模板见 `.env.example`。
+
+| 变量 | 默认值 | 说明 |
+|---|---|---|
+| `ARV_DATABASE_URL` | `sqlite:///./.data/audit.db` | 账本库；SQLite URL 或 Postgres URL（接口预留） |
+| `ARV_ORG_ID` | `default` | 默认组织 |
+| `ARV_RESTATE_URL` | `http://localhost:8080` | Restate ingress（可选） |
+| `ARV_RESTATE_ADMIN_URL` | `http://localhost:9070` | Restate admin（注册/健康检查） |
+| `ARV_STEP_TIMEOUT_S` | `300` | 单步超时 |
+| `ARV_APPROVAL_TIMEOUT_S` | `86400` | 审批挂起上限，超时自动拒绝 |
+| `ARV_USERS_FILE` | `.data/users.json` | CLI 用户表 |
+| `ARV_SKILLS_DIR` | `./skills` | 技能包目录（可选） |
+| `ARV_LLM_CONFIG` | `config/llm.toml` | 模型配置（可选） |
+| `ARV_SMTP_HOST` 等 | 空 | 不配置时邮件写 `.data/outbox` |
+
+`ARV_ENV_FILE` 可指定其他 `.env` 路径，便于多环境切换。
+
+## 常用命令
+
+```text
+agent-runtime init                       生成 .env/.data/模型配置（幂等）
+agent-runtime doctor [--check-restate]   环境、配置来源、数据库目录、信封
+agent-runtime plan --task "任务"          只生成计划
+agent-runtime run "任务" --token ...     认证后执行（同步，本地内核）
+agent-runtime approve <run> <step> ...   批准/拒绝等待中的步骤
+agent-runtime inspect <run> [--events]   查看状态与事件
+agent-runtime verify <run>               校验哈希链
+agent-runtime useradd --name 张三 --role operator --users-file .data/users.json
+agent-runtime bench [--limit N]          离线评测并输出 Markdown
+agent-runtime llm-check                  检查模型配置与连通性
+```
+
+审批提示会直接给出可复制的完整命令；`run` 必须带 `--token`（`useradd` 输出的令牌只显示一次）。
+
+## 接真实模型（可选）
+
+```bash
+cp config/llm.example.toml config/llm.toml
+# 编辑 api_key / model / base_url
+agent-runtime llm-check
+agent-runtime plan --task "把这份调研整理成三条结论" --llm-config config/llm.toml
+```
+
+支持任意 OpenAI 兼容接口（DeepSeek、OpenAI、通义、Ollama 等）。密钥只从配置
+文件或环境变量读取，不会进入日志；`config/llm.toml` 已被忽略。
+
+## 接 Restate（可选）
+
+本地 durable 内核不依赖任何服务端即可完成崩溃恢复与审批。需要"进程被杀也能
+零恢复成本"时再启用 Restate：
+
+```bash
+docker compose -f deploy/restate/docker-compose.yml up -d
+# 或使用原生二进制（Linux/macOS；Windows 走 WSL）
+curl -X POST localhost:9070/deployments -H 'content-type: application/json'   -d '{"uri":"http://127.0.0.1:9080","use_http_11":true}'
+```
+
+endpoint 用 `scripts/restate_serve.py` 启动，详见
+[docs/10-restate-adapter.md](docs/10-restate-adapter.md)。真实服务端上的 30 分钟
+长跑、中途 `kill -9`、审批通过/拒绝实测记录在 `docs/reports/`。
 
 ## 目录
 
-```
-agent-runtime-v2/
-├── docs/                     决策与设计（先读 00 → 01 → 03）
-│   └── adr/                  架构决策记录
-├── src/agent_runtime_v2/
-│   ├── config.py             信封参数（用户数/工具数/任务上限）
-│   ├── domain/               事件模型与状态投影（纯函数，无 IO）
-│   ├── audit/                审计账本：write-through，哈希链，可重建
-│   ├── runtime/              Restate workflow / step / 审批闸门 / planner
-│   ├── tools/                统一 invoke 网关、内置工具、MCP 适配
-│   ├── memory/               长期记忆（事实表 + 摘要，按用户分区）
-│   └── eval/                 评测 runner 与打分器
-├── scripts/                  起服务、跑 demo、崩溃演练
-└── tests/                    契约测试（骨架阶段即可运行）
+```text
+src/agent_runtime/
+  domain/       事件与折叠（纯函数）
+  audit/        账本、数据库、journal、副作用去重
+  runtime/      工作流、步骤、审批、规划器、本地内核、Restate 适配
+  tools/        网关、内置工具、MCP、权限
+  memory/       长期记忆
+  eval/         任务集、打分器、harness 对比
+scripts/        跨平台启动、演练、评测脚本
+docs/           设计、事件模型、决策、验收、审查
+tests/          契约/集成/崩溃/并发/安全回归
 ```
 
-## 快速开始（骨架态）
+## 质量
 
-```powershell
-cd E:\workspace\full-stack\agent-runtime-v2
-pwsh scripts/dev.ps1                      # 建 venv + 装 pytest + 跑契约测试
-# 或手动
-py -m venv .venv
-.\.venv\Scripts\python.exe -m pip install -e ".[dev]"
-.\.venv\Scripts\python.exe -m pytest -q
+```bash
+bash scripts/dev.sh          # ruff + 全量 pytest
+.venv/bin/python -m pytest -o addopts="" -q
 ```
 
-三个可用的命令（不连 Restate、不连模型）：
+当前基线：**208 项测试**、ruff 全绿；含真实子进程崩溃、并发账本、SSRF/头注入、
+MCP 环境隔离等回归用例。
 
-```powershell
-.\.venv\Scripts\python.exe -X utf8 -m agent_runtime_v2.cli doctor       # 环境 + 信封 + 工具清单
-.\.venv\Scripts\python.exe -X utf8 -m agent_runtime_v2.cli plan --keys  # 5 步计划 + 幂等键预览
-.\.venv\Scripts\python.exe -X utf8 -m agent_runtime_v2.cli ledger-demo  # 事件折叠 + 哈希链校验
-```
+## 已知边界
 
-`Windows` 下注意 `-X utf8`，否则控制台按 GBK 解码中文会花屏。装好后也可直接用入口 `arv2 doctor`。
+- 单实例设计；多副本/多 worker 不在当前范围。
+- 配额只有步数一项在执行期强制，其他信封项仍是校验占位。
+- 工具超时属于"未知态"：调用可能已成功但结果未落账，生产接入应给工具补查询接口。
+- MCP 工具默认不强制审批，审批与否由计划与角色决定（见 docs/11 订正）。
+- 默认不接真实模型；`bench` 的两个 adapter 是同一实现的两种 harness 变体。
 
-Restate 服务端在本机需要走 WSL（无 Windows 二进制），见 [docs/06-env-windows.md](docs/06-env-windows.md)。
-
-## 文档索引
+## 文档
 
 | 文档 | 内容 |
 |---|---|
-| [docs/00-overview.md](docs/00-overview.md) | 一页纸：问题、边界信封、非目标 |
-| [docs/01-architecture.md](docs/01-architecture.md) | 分层、调用时序、模块职责 |
-| [docs/02-event-model.md](docs/02-event-model.md) | 事件表、不变量、恢复伪码 |
-| [docs/03-restate-mapping.md](docs/03-restate-mapping.md) | 四个映射 + 双写陷阱 + source of truth |
-| [docs/04-mvp-plan.md](docs/04-mvp-plan.md) | M0–M9 工作分解与验收标准 |
-| [docs/05-benchmark.md](docs/05-benchmark.md) | 评测口径：任务集、打分器、harness 对比 |
-| [docs/06-env-windows.md](docs/06-env-windows.md) | 本机限制与绕行方案 |
-| [docs/07-decisions.md](docs/07-decisions.md) | 决策清单（含 v1 已验证的 ADR-001~004） |
-| [docs/08-migration-from-v1.md](docs/08-migration-from-v1.md) | 哪些代码搬、哪些改、哪些退役 |
-
-## 已知阻塞
-
-- Restate 官方发布只含 `darwin` 与 `linux-musl`，**没有 Windows 二进制**；本机有 WSL2 Ubuntu，服务端跑在 WSL。
-- 本机未安装 Docker（可作为备选路径）。
-- Python SDK 在 3.14 上的可用性尚未在本机验证（骨架阶段未引入依赖）。
+| [docs/00-overview.md](docs/00-overview.md) | 问题、取舍、边界 |
+| [docs/01-architecture.md](docs/01-architecture.md) | 分层与生命周期 |
+| [docs/02-event-model.md](docs/02-event-model.md) | 事件与不变量 |
+| [docs/03-restate-mapping.md](docs/03-restate-mapping.md) | 四个映射与双真相 |
+| [docs/04-mvp-plan.md](docs/04-mvp-plan.md) | 工作分解与里程碑 |
+| [docs/05-benchmark.md](docs/05-benchmark.md) | 评测口径 |
+| [docs/06-environments.md](docs/06-environments.md) | 多系统环境与故障排查 |
+| [docs/07-decisions.md](docs/07-decisions.md) | 决策清单 |
+| [docs/09-dev-plan.md](docs/09-dev-plan.md) | 开发轮次与契约 |
+| [docs/10-restate-adapter.md](docs/10-restate-adapter.md) | Restate 适配与实测 |
+| [docs/11-acceptance.md](docs/11-acceptance.md) | 需求验收证据 |
+| [docs/13-code-review.md](docs/13-code-review.md) | 代码审查与残余风险 |
+| [docs/benchmark-report.md](docs/benchmark-report.md) | 评测报告 |

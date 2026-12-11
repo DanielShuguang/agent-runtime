@@ -1,7 +1,7 @@
 # 02 · 事件模型与不变量
 
 > 状态：**契约已定，实现待填**。本文件是 `domain/events.py`、`domain/state.py`、`audit/ledger.py` 的规格。
-> v1 已实现过一版（`E:\workspace\full-stack\agent-runtime\agent_runtime\domain\events.py`），v2 沿用其语义、精简其字段。
+> 事件语义参考了事件溯源与 durable execution 的通用做法，字段按本项目的需要精简。
 
 ## 为什么要有这套账本
 
@@ -31,7 +31,7 @@
 | `run.failed` | 失败终止 | `error`, `last_step` |
 
 > 终止事件三选一：`run.completed` / `run.failed` / `run.cancelled`，出现即终态，之后不允许再追加。
-> **骨架阶段先实现这张表的前 8 种**，审批与预算类在 S4 接入。
+> 事件表包含以下类型；其中预算类事件已定义，但当前没有发出点（见 [13-code-review.md](13-code-review.md)）。
 
 ## 不变量（违反即 `InvariantError`，测试必须覆盖）
 
@@ -89,13 +89,13 @@ class RunState:
     def next_step(self) -> Step | None: ...
 ```
 
-## 与 v1 的差异（有意为之）
+## 设计取舍（有意为之）
 
-| 项 | v1 | v2 | 原因 |
+| 项 | 朴素做法 | 本实现 | 原因 |
 |---|---|---|---|
-| 租约事件 | `lease.acquired/renewed/expired` | 只保留 `run.claimed`（带 fence） | 租约机制下沉到 Restate |
-| 检查点 | `ckpt.saved` 独立事件 | 由 Restate journal 承担，审计不再记 | 避免两套检查点 |
-| 心跳 | `run.heartbeat` 事件 | 改为 Restate 存活探测 + 审计记 `step.started` 间隔 | 心跳不进业务账本 |
+| 租约事件 | `lease.acquired/renewed/expired` | 只保留 `run.claimed`（带 fence） | 租约机制下沉到 durable 底座 |
+| 检查点 | `ckpt.saved` 独立事件 | 由 journal 承担，审计不再记 | 避免两套检查点 |
+| 心跳 | `run.heartbeat` 事件 | 存活探测 + 审计记 `step.started` 间隔 | 心跳不进业务账本 |
 | 事件数 | 每步约 5 条 | 每步约 3 条 | 少写一半，链更短、更易读 |
 
 > 减少事件类型的代价是：**丢掉了"租约何时过期"这条时间线**。如果 S2 发现接管过程需要它做诊断，

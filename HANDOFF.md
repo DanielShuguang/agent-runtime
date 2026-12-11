@@ -1,74 +1,90 @@
-# HANDOFF —— 从这里继续
+# 交接说明
 
-> 这份文档是给"切到本目录继续开发的 agent 会话"看的。
-> 读完它 + `docs/00-overview.md` + `docs/03-restate-mapping.md` 就能接手，不需要读历史对话。
+> 最后更新：2026-12-11。项目已从零实现并完成全量代码审查，可直接接手。
 
-## 你看到的是什么
+## 当前状态
 
-一个**骨架**：目录、接口、契约、决策文档齐全，业务实现是 `NotImplementedError`。
-
-但骨架本身**已验证可跑**（2026-12-10）：
-
-| 检查项 | 结果 |
+| 项 | 事实 |
 |---|---|
-| `pytest` | 14 个契约测试通过（哈希链/篡改检测/I1·I4·I5·I6·I7·I8/计划校验/幂等键纯度） |
-| `python -m agent_runtime_v2.cli doctor` | 正常打印环境 + 信封 + 工具清单 |
-| `... cli plan --keys` | 输出 5 步计划与 4 个确定性幂等键 |
-| `... cli ledger-demo` | 8 条事件折叠成 `completed`，哈希链校验通过 |
-| `ruff check src tests` | 无告警（line-length 100，target py311） |
+| 分支 | `feat/agent-runtime-mvp` |
+| 测试 | 全量通过（`pytest -o addopts="" -q`），ruff 全绿 |
+| 本地内核 | 可用：崩溃恢复、审批、幂等、审计、长期记忆、技能包 |
+| Restate | 真实服务端 1.8.1 已验证：5 步、kill -9、审批通过/拒绝、30 分钟长跑、长任务中途崩溃 |
+| 模型 | 支持任意 OpenAI 兼容接口；默认不配置，用确定性计划器 |
+| 已知边界 | 单实例；配额仅步数强制执行；工具超时未知态；MCP 默认不强制审批 |
 
-## 项目要解决什么（一句话）
+## 第一次运行
 
-让 Agent 连续跑 30 分钟以上：不丢上下文、不重复副作用、不越权，且能横向对比模型与 Harness。
+```bash
+bash scripts/bootstrap.sh        # Windows: pwsh scripts/bootstrap.ps1
+agent-runtime doctor --check-restate
+agent-runtime useradd --name 演示用户 --role operator --db .data/demo.db \
+    --users-file .data/users.json          # 记下一次性 token
+agent-runtime run "Python 官方教程 入门" --token <token> \
+    --db .data/demo.db --users-file .data/users.json
+agent-runtime verify <run_id>
+```
 
-**边界信封（不能超，超了就是另一个项目）**：≤50 用户、单组织、≤10 工具或 ≤3 个 MCP server、
-单任务 ≤100 步且 ≤2 小时、日任务 ≤2000、单实例（1 个 Restate + 1 个 worker + 1 张审计库）。
+不装依赖也可以：
 
-## 环境事实（本机，2026-12-10 核实）
+```bash
+PYTHONPATH=src python -m agent_runtime.cli plan --task "演示任务"
+```
 
-| 项 | 值 |
+## 接手先看什么
+
+1. `README.md`：能力、配置、命令。
+2. `docs/02-event-model.md`：事件与 I1–I8 不变量，改任何写入逻辑前必读。
+3. `docs/13-code-review.md`：审查发现、已修项与残余风险。
+4. `docs/11-acceptance.md`：六条需求各自的复现命令与“什么情况下不成立”。
+
+## 关键路径
+
+| 想改什么 | 文件 |
 |---|---|
-| OS | Windows 11 |
-| Shell | PowerShell 7.7.1（**注意：本 harness 的 `bash` 工具实际执行的是 PowerShell**，POSIX 写法 `mkdir -p /e/...` 会误建 `E:\e\...`，务必用 `pwsh` 工具与 Windows 路径） |
-| Python | 3.14.7，`py` 启动器即可用；`pip` 26.2.1 |
-| WSL | 有 Ubuntu（`wsl -l -q` 可见） |
-| Docker | **未安装** |
-| Restate | 未安装；官方 v1.8.1 只发 darwin/linux-musl，**无 Windows 二进制** → 走 WSL |
-| 网络 | pypi / github 可直连（HTTP 200） |
-| 项目根 | `E:\workspace\full-stack\agent-runtime-v2` |
-| v1 参考实现 | `E:\workspace\full-stack\agent-runtime`（1672 行，可跑，作为语义参考与对照） |
+| 事件类型/摘要 | `src/agent_runtime/domain/events.py` |
+| 折叠与不变量 | `src/agent_runtime/domain/state.py` |
+| 账本/写入期校验 | `src/agent_runtime/audit/ledger.py` |
+| journal/信号 | `src/agent_runtime/audit/durable.py` |
+| 执行流程 | `src/agent_runtime/runtime/workflows.py` |
+| 单步与 `$from` | `src/agent_runtime/runtime/steps.py` |
+| 审批 | `src/agent_runtime/runtime/gates.py` |
+| 本地内核 | `src/agent_runtime/runtime/local.py` |
+| Restate 适配 | `src/agent_runtime/runtime/restate_app.py` |
+| 工具网关/权限 | `src/agent_runtime/tools/gateway.py`、`permissions.py` |
+| 内置工具安全 | `src/agent_runtime/tools/builtin.py` |
+| MCP | `src/agent_runtime/tools/mcp.py` |
+| 长期记忆 | `src/agent_runtime/memory/store.py` |
+| 技能包 | `src/agent_runtime/runtime/skills.py` |
+| 评测 | `src/agent_runtime/eval/` |
+| CLI | `src/agent_runtime/cli.py` |
 
-## 开工顺序（五步，每步都有验收）
+## 已验证的关键行为
 
-| 步 | 做什么 | 验收标准 | 对应需求 |
-|---|---|---|---|
-| S1 | WSL 里起 Restate，Windows 侧连通 | `curl localhost:9070/health` 返回 healthy；服务能注册 | 基础 |
-| S2 | 把 `web_search` 包进 `restate.run()`，一个最小 workflow 跑通 | 中途 `kill -9` worker，重启后**不重新调用**，日志显示 replay | 1、4 |
-| S3 | 审计账本 write-through：从 Restate 回调 append 事件 | `kill -9` 前后事件数恰好一次；`verify_chain()` 通过 | 4 |
-| S4 | 审批闸门：durable promise + signal | 挂起期间 worker 不占 CPU；批准后继续；拒绝则终止 | 1、5 |
-| S5 | MCP：接一个真实 server，清单动态加载 | 工具列表来自 server 而非硬编码；调用只经 gateway | 2 |
+- 子进程在邮件副作用写库后 `os._exit(17)`：恢复后 completed、外部发信 0 次、
+  s4 `deduped=True`（`tests/test_runtime.py`）。
+- 账本写入期拒绝 I4/I5/I7/I8，非法事件不会落盘（`tests/test_contracts.py`、
+  `tests/test_hardening.py`）。
+- 真实 Restate：`run_restate_5`（17 事件）、`run_long_30min2`（1815 秒）、
+  `run_long_crash`（1934 秒恢复）、审批 `run_hardening_1/3`。
+- 30 分钟 4 并发 soak：42,072 run、0 失败（`docs/reports/soak-30min.json`）。
 
-S1–S3 是"能不能成立"的关键路径，约 1.5–2 天；S4–S5 各半天。
+## 踩坑清单
 
-## 必须遵守的约定（违反会破坏第 4、6 条需求）
+- **Windows 控制台 GBK**：中文输出加 `-X utf8`；文档与源码统一 UTF-8。
+- **PowerShell 没有 heredoc**：多行脚本写进 `.ps1`/`.sh` 再执行，不要在命令行拼引号。
+- **WSL 与 Windows 端口互不可达**：Restate 与 endpoint 放在同一侧；`localhost`
+  转发取决于 WSL 版本。
+- **SQLite 文件锁**：不要在 `/mnt/c` 上跑并发写；批量循环不要每次 `close()` 共享
+  `Database`。
+- **Restate 重放**：控制流只能由 journal 决定，账本只做幂等补记；否则报
+  `570 code paths mismatch`。
+- **Restate 注册**：HTTP/1.1 endpoint 必须 `"use_http_11": true`。
+- **崩溃注入点**：必须在副作用真正发生之后、结果落账之前，否则测试假通过。
+- **ruff --fix**：会删掉“已导入但尚未使用”的符号，改代码后先补全再跑。
 
-1. **执行真相与审计真相分离**：Restate journal 负责"发没发出去"，审计库负责"谁批准了什么"。
-   两者**不能都是权威**，否则就是 dual-write，恢复时必然对不上。详见 `docs/03-restate-mapping.md`。
-2. **工具调用只走 `tools/gateway.py`**，不允许任何模块直接 `await tool()`。幂等键必须确定性
-   （`call_key(run_id, step_id, tool, canonical_args)`），否则重放时会重复。
-3. **审计事件只在 Restate 的 durable 回调里 append**，不在业务路径里另写一次。
-4. **`domain/` 保持纯函数、零 IO**：`fold(events) -> RunState` 必须可离线重算，这是评测与调试的基础。
-5. **TODO 都带 `[Mx]` 前缀**，与 `docs/04-mvp-plan.md` 的工作包编号对应。
+## 提交习惯
 
-## 下一步（用户已批准的）
-
-本轮只做**骨架 + 文档**（已完成并验证，见上表）。下一次开工从 S1 开始。
-建议第一步先跑 `pwsh scripts/crash-drill.ps1`——它做三件前置检查（venv / WSL Ubuntu / Restate 健康），
-再照着 `docs/06-env-windows.md` 在 WSL 里起 Restate，确认能连通后再写业务代码。
-
-## 常见坑（v1 踩过，别重踩）
-
-- 工具参数必须是"参数名 → 值"的字典，`{"$from": ...}` 这类引用**只能作为某个参数的值**，不能整体替换 args。
-- 崩溃注入点要放在**真正产生副作用之前/之后**，放错位置会导致测试假通过（v1 曾把 `after_effect` 放在缓存写之后，结果测不出幂等重放）。
-- 从 SQLite/JSON 里查字段请用 `json_extract`，不要假设列存在。
-- Windows 下 PowerShell 管道/重定向在某些沙箱模式下会因命名管道被拒而失败；本会话已是 full access，正常。
+- 提交信息用中文，`type(scope): 摘要`；正文写“改了什么/为什么/怎么验证”。
+- 每轮改动先跑 `bash scripts/dev.sh`，再提交。
+- 不提交 `.env`、`.data/`、`config/llm.toml`。

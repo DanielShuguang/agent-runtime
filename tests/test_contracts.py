@@ -1,9 +1,9 @@
-"""契约测试：守护骨架的**不变量**，而不是业务功能。
+"""契约测试：守护核心**不变量**，而不是业务功能。
 
 这些测试不需要 Restate、不需要网络、不需要模型。它们保证：
 - 事件链与折叠是确定的（评测可复现的前提）；
 - I1/I4/I5/I6/I7/I8 在代码里真的会拦人（不是文档里写写）；
-- 计划校验能挡住 v1 踩过的坑。
+- 计划校验能挡住早期实现踩过的坑。
 """
 
 from __future__ import annotations
@@ -12,11 +12,11 @@ import dataclasses
 
 import pytest
 
-from agent_runtime_v2.audit.ledger import InMemoryLedger
-from agent_runtime_v2.domain.events import EventType, InvariantError
-from agent_runtime_v2.domain.state import STEP_PENDING, STEP_RUNNING, fold
-from agent_runtime_v2.runtime.planner import ScriptedPlanner, Step, validate_plan
-from agent_runtime_v2.tools.gateway import call_key
+from agent_runtime.audit.ledger import InMemoryLedger
+from agent_runtime.domain.events import EventType, InvariantError
+from agent_runtime.domain.state import STEP_PENDING, STEP_RUNNING, fold
+from agent_runtime.runtime.planner import ScriptedPlanner, Step, validate_plan
+from agent_runtime.tools.gateway import call_key
 
 RUN = "run_test"
 
@@ -84,9 +84,9 @@ def test_tool_result_without_intent_is_rejected() -> None:
     ledger = InMemoryLedger()
     _created(ledger)
     _planned(ledger)
-    ledger.append(RUN, EventType.TOOL_RESULT, {"step_id": "s1", "call_key": "call_x", "result": {}})
     with pytest.raises(InvariantError, match="I4"):
-        ledger.state(RUN)
+        ledger.append(RUN, EventType.TOOL_RESULT, {"step_id": "s1", "call_key": "call_x", "result": {}})
+    assert len(ledger.read(RUN)) == 2
 
 
 def test_duplicate_result_is_rejected() -> None:
@@ -97,9 +97,10 @@ def test_duplicate_result_is_rejected() -> None:
     key = "call_dup"
     ledger.append(RUN, EventType.TOOL_INTENT, {"step_id": "s1", "call_key": key, "tool": "web_search"})
     ledger.append(RUN, EventType.TOOL_RESULT, {"step_id": "s1", "call_key": key, "result": {}})
-    ledger.append(RUN, EventType.TOOL_RESULT, {"step_id": "s1", "call_key": key, "result": {}})
     with pytest.raises(InvariantError, match="I5"):
-        ledger.state(RUN)
+        ledger.append(RUN, EventType.TOOL_RESULT, {"step_id": "s1", "call_key": key, "result": {}})
+    assert len(ledger.read(RUN)) == 4
+    assert ledger.state(RUN).results[key]["result"] == {}
 
 
 def test_approval_resolved_requires_request() -> None:
@@ -107,9 +108,9 @@ def test_approval_resolved_requires_request() -> None:
     ledger = InMemoryLedger()
     _created(ledger)
     _planned(ledger, approval=True)
-    ledger.append(RUN, EventType.APPROVAL_RESOLVED, {"step_id": "s4", "decision": "approved", "by": "alice"})
     with pytest.raises(InvariantError, match="I7"):
-        ledger.state(RUN)
+        ledger.append(RUN, EventType.APPROVAL_RESOLVED, {"step_id": "s4", "decision": "approved", "by": "alice"})
+    assert len(ledger.read(RUN)) == 2
 
 
 def test_approval_happy_path_changes_step_status() -> None:
@@ -126,13 +127,18 @@ def test_approval_happy_path_changes_step_status() -> None:
 
 
 def test_terminal_state_rejects_more_events() -> None:
-    """I6：终态之后不得再有业务事件。"""
+    """I6：终态之后不得再有业务事件。
+
+    R1 起在 ``append`` 入口就拦截（而不是先写一条脏事件、到折叠时才报错）：
+    账本是审计证据，不该留下"确定非法"的记录。
+    """
     ledger = InMemoryLedger()
     _created(ledger)
     ledger.append(RUN, EventType.RUN_COMPLETED, {"steps_total": 0})
-    ledger.append(RUN, EventType.STEP_STARTED, {"step_id": "s1"})
     with pytest.raises(InvariantError, match="I6"):
-        ledger.state(RUN)
+        ledger.append(RUN, EventType.STEP_STARTED, {"step_id": "s1"})
+    assert len(ledger.read(RUN)) == 2
+    assert ledger.state(RUN).status == "completed"
 
 
 def test_fence_must_increase() -> None:
@@ -140,16 +146,17 @@ def test_fence_must_increase() -> None:
     ledger = InMemoryLedger()
     _created(ledger)
     ledger.append(RUN, EventType.RUN_CLAIMED, {"fence": 2, "owner": "w-b"})
-    ledger.append(RUN, EventType.RUN_CLAIMED, {"fence": 1, "owner": "w-a"})
     with pytest.raises(InvariantError, match="I8"):
-        ledger.state(RUN)
+        ledger.append(RUN, EventType.RUN_CLAIMED, {"fence": 1, "owner": "w-a"})
+    assert len(ledger.read(RUN)) == 2
+    assert ledger.state(RUN).fence == 2
 
 
 # ---- 计划与幂等键 ------------------------------------------------------------
 
 
 def test_plan_rejects_from_as_whole_args() -> None:
-    """v1 的踩坑：``$from`` 只能作为参数值，不能整体替换 args。"""
+    """早期实现踩过的坑：``$from`` 只能作为参数值，不能整体替换 args。"""
     bad = [Step("s1", tool="fetch_page", args={"$from": "s0", "path": "a.b"})]
     with pytest.raises(InvariantError, match=r"\$from"):
         validate_plan(bad)
