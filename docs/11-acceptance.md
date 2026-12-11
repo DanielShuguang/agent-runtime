@@ -44,6 +44,8 @@
   无失败事件、链完整；
 - 审批通过/拒绝：`run_approval_2`（waiting_approval → approve → completed，19 条事件）、
   `run_approval_3`（rejected → cancelled，未执行 send_email）；
+  修复审查缺陷后复跑 `run_hardening_1`（approved，19 条事件）与 `run_hardening_3`
+  （rejected → cancelled，16 条事件），见 [13-code-review.md](13-code-review.md)；
 - **30 分钟长任务**：`run_long_30min2`（6 段 300 秒慢工具）→ completed、6/6 步、
   6 次工具调用、22 条事件、链完整，墙钟 **1815 秒**；
 - **长任务中途崩溃**：`run_long_crash` 在 s3 执行中（第 720 秒）kill -9 并重启

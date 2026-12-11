@@ -554,6 +554,27 @@ def test_workflow_binding_and_approve_handler(
     deps.ledger.db.close()
 
 
+def test_approve_handler_rejects_when_run_not_waiting(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    deps = build_deps(Config(database_url=f"sqlite:///{tmp_path / 'notwaiting.db'}"))
+    run_id = "run_not_waiting"
+    deps.ledger.append(
+        run_id, EventType.RUN_CREATED, {"task": "t", "user_id": "u1", "org_id": "default"}
+    )
+    monkeypatch.setattr(restate_app.agent_run, "_deps", deps, raising=False)
+
+    async def scenario() -> None:
+        with pytest.raises(restate_app.TerminalError, match="没有待审批"):
+            await restate_app.agent_run.approve(
+                FakeContext(key=run_id),
+                {"run_id": run_id, "step_id": "s4", "decision": "approved", "by": "alice"},
+            )
+
+    asyncio.run(scenario())
+    deps.ledger.db.close()
+
+
 @pytest.mark.parametrize(
     "payload",
     [
