@@ -166,6 +166,97 @@ def test_invalid_decision_returns_tool_error(tmp_path: Path) -> None:
     assert replies[0]["result"]["isError"] is True
 
 
+@pytest.mark.parametrize(
+    ("tool", "arguments"),
+    [
+        ("runtime_inspect", {"run_id": "missing"}),
+        ("runtime_verify", {"run_id": "missing"}),
+        ("runtime_events", {"run_id": "missing"}),
+        ("runtime_execute", {"run_id": "missing"}),
+    ],
+)
+def test_unknown_run_returns_tool_error(tmp_path: Path, tool: str, arguments: dict) -> None:
+    """未知 run 必须报错，而不是返回伪造的空状态或“校验通过”。"""
+    replies = _call(
+        tmp_path / "mcp.db",
+        [
+            {
+                "jsonrpc": "2.0",
+                "id": 1,
+                "method": "tools/call",
+                "params": {"name": tool, "arguments": arguments},
+            }
+        ],
+    )
+    result = replies[0]["result"]
+    assert result["isError"] is True
+    assert "run 不存在" in result["content"][0]["text"]
+
+
+@pytest.mark.parametrize("limit", [0, 201, "abc"])
+def test_events_limit_is_validated(tmp_path: Path, limit: object) -> None:
+    replies = _call(
+        tmp_path / "mcp.db",
+        [
+            {
+                "jsonrpc": "2.0",
+                "id": 1,
+                "method": "tools/call",
+                "params": {
+                    "name": "runtime_submit",
+                    "arguments": {"task": "limit 校验", "run_id": "limit-run"},
+                },
+            },
+            {
+                "jsonrpc": "2.0",
+                "id": 2,
+                "method": "tools/call",
+                "params": {
+                    "name": "runtime_events",
+                    "arguments": {"run_id": "limit-run", "limit": limit},
+                },
+            },
+        ],
+    )
+    assert replies[1]["result"]["isError"] is True
+
+
+def test_approve_non_waiting_run_returns_clean_message(tmp_path: Path) -> None:
+    """领域错误只回中文原因，不把 ValueError: 前缀暴露给模型。"""
+    replies = _call(
+        tmp_path / "mcp.db",
+        [
+            {
+                "jsonrpc": "2.0",
+                "id": 1,
+                "method": "tools/call",
+                "params": {
+                    "name": "runtime_submit",
+                    "arguments": {"task": "未开始的任务", "run_id": "queued-run"},
+                },
+            },
+            {
+                "jsonrpc": "2.0",
+                "id": 2,
+                "method": "tools/call",
+                "params": {
+                    "name": "runtime_approve",
+                    "arguments": {
+                        "run_id": "queued-run",
+                        "step_id": "s4",
+                        "decision": "approved",
+                    },
+                },
+            },
+        ],
+    )
+    result = replies[1]["result"]
+    assert result["isError"] is True
+    text = result["content"][0]["text"]
+    assert "没有待审批" in text
+    assert "ValueError" not in text
+
+
 @pytest.mark.parametrize("method", ["unknown/method"])
 def test_unknown_method_returns_jsonrpc_error(tmp_path: Path, method: str) -> None:
     replies = _call(

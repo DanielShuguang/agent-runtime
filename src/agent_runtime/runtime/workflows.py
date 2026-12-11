@@ -114,9 +114,30 @@ async def _plan(ctx: Any, task: str, deps: RuntimeDeps) -> dict[str, Any]:
     return dict(plan)
 
 
+def _denied_steps(
+    steps: list[dict[str, Any]], deps: RuntimeDeps, request: RunRequest
+) -> list[tuple[str, str]]:
+    """找出当前用户无权调用的步骤（工具名不在其白名单里）。
+
+    权限必须在审批之前判定：等审批通过再因"无权调用"失败，会让审批人误以为
+    自己的批准能生效；这里提前失败并给出明确原因。
+    """
+    if deps.registry is None:
+        return []
+    user = deps.registry.get(request.user_id)
+    if user is None:
+        return []
+    allowed = deps.registry.allowed_tools(user)
+    denied: list[tuple[str, str]] = []
+    for raw in steps:
+        tool = raw.get("tool")
+        if raw.get("kind") == "tool" and tool and tool not in allowed:
+            denied.append((str(raw.get("step_id", "")), str(tool)))
+    return denied
+
+
 class PlanStepProxy:
     """把已经序列化的计划步骤还原成 validate_plan 需要的属性视图。"""
-
     __slots__ = ("args", "kind", "requires_approval", "step_id", "tool")
 
     def __init__(self, raw: Any) -> None:
@@ -182,6 +203,26 @@ async def run_agent(ctx: Any, req: Mapping[str, Any] | RunRequest, deps: Runtime
         state = deps.ledger.state(run_id)
 
     steps: list[dict[str, Any]] = list(plan.get("steps", []))
+    denied = _denied_steps(steps, deps, request)
+    if denied:
+        step_id, tool = denied[0]
+        message = f"用户 {request.user_id} 的角色无权调用工具 {tool}（步骤 {step_id}），任务未执行"
+        record_once(
+            deps.ledger,
+            run_id,
+            EventType.STEP_FAILED,
+            {"step_id": step_id, "error": message, "error_type": "PermissionError"},
+            match={"step_id": step_id},
+        )
+        record_once(
+            deps.ledger,
+            run_id,
+            EventType.RUN_FAILED,
+            {"error": message, "step_id": step_id},
+            match={"step_id": step_id},
+        )
+        return summarize(deps.ledger.state(run_id))
+
     for raw in steps:
         step_id = str(raw.get("step_id", ""))
         step_state = state.steps.get(step_id)

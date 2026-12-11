@@ -97,8 +97,22 @@ runtime_run("Python 官方教程 入门") → status=completed、5/5 步、17 �
 runtime_verify                      → ok=true、event_count=17
 ```
 
+完整的功能点矩阵（正常执行、提交/执行、审批通过/拒绝、跨进程恢复、令牌鉴权、
+viewer 角色提前失败、未知 run、limit 校验、Podman/Restate 回归）见
+[`reports/dsh-feature-test.md`](reports/dsh-feature-test.md)。
+
 回归用例 `tests/test_mcp_server.py` 用子进程走真实 stdio，覆盖初始化、工具列表、
-`run+verify`、跨连接审批（13 → 19 条事件）、非法 decision 与未知方法。
+`run+verify`、跨连接审批（13 → 19 条事件）、非法 decision、未知 run 与 limit 校验、
+非等待状态审批、未知方法。
+
+## 错误语义
+
+- 未知 run：inspect/verify/events/execute/approve 统一返回
+  `run 不存在：<run_id>`（`isError=true`），不再返回空状态或"空链校验通过"。
+- `runtime_events` 的 `limit` 必须是 1–200 的整数，越界不会静默截断。
+- 领域错误（参数、状态、角色）只返回中文原因；未知异常保留异常类名并写 stderr。
+- 计划里出现当前用户角色无权调用的工具时，在**审批之前**落 `step.failed` 与
+  `run.failed`，避免"批准后才发现无权执行"。
 
 ## 安全边界
 

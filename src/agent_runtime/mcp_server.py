@@ -255,6 +255,23 @@ def _state_summary(runtime: LocalRuntime, run_id: str) -> dict[str, Any]:
     }
 
 
+def _ensure_run(runtime: LocalRuntime, run_id: str) -> None:
+    """确认 run 至少有一条事件；未知 run 直接报参数错误。"""
+    if runtime.get_state(run_id).event_count == 0:
+        raise ToolInputError(f"run 不存在：{run_id}")
+
+
+def _int_arg(args: dict[str, Any], name: str, *, default: int, low: int, high: int) -> int:
+    raw = args.get(name, default)
+    try:
+        value = int(raw)
+    except (TypeError, ValueError) as exc:
+        raise ToolInputError(f"{name} 必须是整数，收到 {raw!r}") from exc
+    if value < low or value > high:
+        raise ToolInputError(f"{name} 必须在 {low} 到 {high} 之间，收到 {value}")
+    return value
+
+
 def _truncate(value: Any, limit: int = 600) -> Any:
     if value is None:
         return None
@@ -290,10 +307,12 @@ async def _dispatch(name: str, args: dict[str, Any], db_path: Path, users_file: 
 
         if name == "runtime_execute":
             run_id = _require_run_id(args)
+            _ensure_run(runtime, run_id)
             return await runtime.execute(run_id)
 
         if name == "runtime_inspect":
             run_id = _require_run_id(args)
+            _ensure_run(runtime, run_id)
             return _state_summary(runtime, run_id)
 
         if name == "runtime_approve":
@@ -305,6 +324,7 @@ async def _dispatch(name: str, args: dict[str, Any], db_path: Path, users_file: 
             if decision not in {"approved", "rejected"}:
                 raise ToolInputError("decision 只能是 approved 或 rejected")
             by = _approver(args, runtime)
+            _ensure_run(runtime, run_id)
             return await runtime.approve(
                 run_id,
                 step_id,
@@ -315,13 +335,14 @@ async def _dispatch(name: str, args: dict[str, Any], db_path: Path, users_file: 
 
         if name == "runtime_verify":
             run_id = _require_run_id(args)
+            _ensure_run(runtime, run_id)
             runtime.verify(run_id)
             return {"run_id": run_id, "ok": True, "event_count": len(runtime.events(run_id))}
 
         if name == "runtime_events":
             run_id = _require_run_id(args)
-            limit = int(args.get("limit") or 20)
-            limit = max(1, min(limit, 200))
+            _ensure_run(runtime, run_id)
+            limit = _int_arg(args, "limit", default=20, low=1, high=200)
             events = runtime.events(run_id)[-limit:]
             return {
                 "run_id": run_id,
@@ -396,7 +417,11 @@ def handle(request: dict[str, Any], db_path: Path, users_file: str | None) -> di
         except ToolInputError as exc:
             return _reply(request_id, result=_tool_error(str(exc)))
         except KeyError as exc:
-            return _reply(request_id, result=_tool_error(f"run 不存在：{exc}"))
+            text = str(exc).strip("'\"") or "run 不存在"
+            return _reply(request_id, result=_tool_error(text))
+        except (ValueError, PermissionError) as exc:
+            # 领域内的可预期错误：直接给中文原因，不附加异常类名。
+            return _reply(request_id, result=_tool_error(str(exc)))
         except Exception as exc:  # noqa: BLE001 - 工具错误统一回报给客户端
             traceback.print_exc(file=sys.stderr)
             return _reply(request_id, result=_tool_error(f"{type(exc).__name__}: {exc}"))
