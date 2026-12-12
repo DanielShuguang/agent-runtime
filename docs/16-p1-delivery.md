@@ -147,3 +147,17 @@ MCP 测试 20 项全部通过，覆盖资源列表/读取、未知资源、提�
 - 吞吐低于短时预跑（68 run/s）：`_check_tenant_envelope` 每次提交会对 `runs`
   表做 `COUNT(DISTINCT ...)` 与 `created_at` 全表统计，表越大越慢。这是**已知
   性能问题**，单进程 30 分钟仍稳定，但更大规模需要计数器表或索引化统计。
+
+
+## 八、Windows Podman + Restate 30 分钟长任务
+
+2026-12-12 在 Windows Podman（pod `arv`、HTTP/1.1 注册）上跑通真实 Restate 长任务。
+
+- 参数：`ARV_RESTATE_SLOW_SECONDS=300`（**每步**秒数）、`ARV_RESTATE_SLOW_STEPS=6`；
+- 结果：`run_win_long_2` completed，6/6 步，22 条事件，耗时 1806.3 秒；
+- `verify`：链完整（22 条事件）；
+- 完整日志：[reports/restate-podman-long.log](reports/restate-podman-long.log)。
+
+踩坑：第一次把 1800 传给"每步秒数"，单步超过 Restate `abort_timeout`（默认 10 分钟），
+调用被反复断开重试，`s1` 一小时都没完成；Restate 日志报 `RT0001`。单步必须小于
+10 分钟，30 分钟任务应拆成 `300 × 6`。

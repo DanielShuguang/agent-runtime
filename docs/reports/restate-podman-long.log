@@ -1,0 +1,95 @@
+# Windows Podman + Restate 30 分钟长任务演练
+
+- 日期：2026-12-12
+- 环境：Windows 11 + Podman 6.2.1（machine `podman-machine-default`，Fedora 45 / WSL 3.0.5）
+- 拓扑：pod `arv` 内 `restate`（8080 ingress / 9070 admin）与 `arv-endpoint`（9080，uvicorn）
+- 部署：`dp_17MhmqrPxa57gUyae5eCBAB`（`use_http_11: true`，SDK `restate-sdk-python/1.6.0`）
+- 审计库：卷 `arv-audit` 的 `/data/audit.db`
+
+## 一、第一次尝试（配置错误，已终止）
+
+错误地把 `ARV_RESTATE_SLOW_SECONDS` 当成“总时长”，传了 1800，于是每一步都 sleep
+1800 秒（6 步要 3 小时）。单步远超 Restate 默认 `abort_timeout = 10m`，调用每 10 分钟
+被断开并重试，`s1` 永远跑不完。Restate 日志：
+
+```
+Invocation error, retrying via the scheduler after at least 17s 40ms 134µs.
+error: the invocation stream was closed after the 'abort timeout' (10m) fired.
+restate.error.code: RT0001
+restate.invocation.target: AgentRun/run_win_long_30min/run
+```
+
+处置：`restate invocations kill inv_15bfjNBvztpw0PjECw0ieRzRjOolOetdlg --yes`，
+并用每步 300 秒重启 endpoint。
+
+## 二、正确参数
+
+```
+ARV_RESTATE_SLOW_SECONDS=300   # 每一步的 sleep 秒数，不是总时长
+ARV_RESTATE_SLOW_STEPS=6       # 总时长 6 × 300 = 1800 秒
+```
+
+endpoint 启动命令：
+
+```powershell
+podman run -d --pod arv --name arv-endpoint `
+  -e ARV_RESTATE_SLOW_SECONDS=300 -e ARV_RESTATE_SLOW_STEPS=6 -e ARV_RESTATE_MEMORY=0 `
+  -v arv-audit:/data arv-endpoint:long --db /data/audit.db
+
+curl.exe -sS -m 7200 -X POST http://localhost:8080/AgentRun/run_win_long_2/run `
+  -H "content-type: application/json" `
+  -d '{\"run_id\":\"run_win_long_2\",\"task\":\"Windows Podman Restate 30 分钟长任务（6 段慢工具，每步 300 秒）\"}'
+```
+
+## 三、结果
+
+curl 响应（HTTP 200）：
+
+```json
+{"run_id": "run_win_long_2", "status": "completed", "task": "Windows Podman Restate 30 分钟长任务（6 段慢工具，每步 300 秒）", "steps": {"s1": "done", "s2": "done", "s3": "done", "s4": "done", "s5": "done", "s6": "done"}, "tool_calls": 6, "event_count": 22}
+```
+
+`inspect`：`status=completed`、`event_count=22`、`tool_calls=6`、`s1..s6` 全部 `done`。
+
+`verify`：
+
+```
+链完整（共 22 条事件）
+```
+
+事件时间线（UTC，22 条）：
+
+| seq | 时间 | 类型 |
+|---|---|---|
+| 1 | 07:33:57.850 | run.created |
+| 2 | 07:33:58.580 | run.claimed |
+| 3 | 07:33:58.739 | plan.ready |
+| 4 | 07:33:59.282 | tool.intent |
+| 5 | 07:39:00.001 | tool.result |
+| 6 | 07:39:00.130 | step.completed |
+| 7 | 07:39:00.366 | tool.intent |
+| 8 | 07:44:00.812 | tool.result |
+| 9 | 07:44:00.931 | step.completed |
+| 10 | 07:44:01.125 | tool.intent |
+| 11 | 07:49:01.511 | tool.result |
+| 12 | 07:49:01.650 | step.completed |
+| 13 | 07:49:01.861 | tool.intent |
+| 14 | 07:54:02.274 | tool.result |
+| 15 | 07:54:02.391 | step.completed |
+| 16 | 07:54:02.602 | tool.intent |
+| 17 | 07:59:03.063 | tool.result |
+| 18 | 07:59:03.200 | step.completed |
+| 19 | 07:59:03.395 | tool.intent |
+| 20 | 08:04:03.812 | tool.result |
+| 21 | 08:04:03.942 | step.completed |
+| 22 | 08:04:04.178 | run.completed |
+
+- 总耗时：1806.3 秒（约 30 分 06 秒）；
+- 6 个 `slow_probe`，每步实测约 300.4 秒；
+- 第 1 条到第 22 条事件哈希链完整。
+
+## 四、结论
+
+Windows Podman（同 pod、HTTP/1.1 注册）上的真实 Restate 可以稳定承载 30 分钟级长任务：
+调用在 30 分钟内保持、6 个工具依次完成、审计与哈希链完整。单步时长必须小于
+Restate 的 `abort_timeout`（默认 10 分钟），否则会触发无限重试。

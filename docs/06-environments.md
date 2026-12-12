@@ -121,6 +121,40 @@ curl.exe -X POST http://localhost:8080/AgentRun/run_podman_2/run ^
   再让容器回连；同 pod 是已验证的解法；
 - Linux/WSL 仍可使用 `scripts/restate_podman.sh` + `--network host`（见脚本注释）。
 
+**Windows Podman 上的长任务演练**
+
+要验证 Restate 的 30 分钟级“慢工具 + 崩溃恢复”，需要让 endpoint 用慢速规划器启动：
+
+```powershell
+$podman = "C:\Users\<你>\AppData\Local\Programs\Podman\podman.exe"
+
+# 1. 用最新代码构建镜像（构建上下文只需 pyproject/README/LICENSE/src/scripts/restate_serve.py）
+podman build -q -t arv-endpoint:long -f deploy\restate\Containerfile.endpoint .data\endpoint-image
+
+# 2. 替换 endpoint（slow 环境只对这个容器生效；不要影响其他 run）
+podman rm -f arv-endpoint
+podman run -d --pod arv --name arv-endpoint `
+  -e ARV_RESTATE_SLOW_SECONDS=1800 -e ARV_RESTATE_SLOW_STEPS=6 `
+  -v arv-audit:/data arv-endpoint:long --db /data/audit.db
+
+# 3. 重新注册（force + use_http_11）
+curl.exe -X POST http://localhost:9070/deployments -H "content-type: application/json" `
+  -d "{"uri":"http://127.0.0.1:9080","use_http_11":true,"force":true}"
+
+# 4. 提交长任务并轮询
+curl.exe -sS -m 7200 -X POST http://localhost:8080/AgentRun/run_win_long_30min/run `
+  -H "content-type: application/json" `
+  -d "{"run_id":"run_win_long_30min","task":"Windows Podman Restate 30 分钟长任务（6 段慢工具）"}"
+podman exec arv-endpoint python -m agent_runtime.cli inspect run_win_long_30min --db /data/audit.db
+podman exec arv-endpoint python -m agent_runtime.cli verify run_win_long_30min --db /data/audit.db
+```
+
+- `ARV_RESTATE_SLOW_SECONDS` 是**每一步**的秒数，不是总时长；30 分钟用 `300 × 6`；
+- 单步超过 Restate 的 `abort_timeout`（默认 10 分钟）会被断开并无限重试，所以每步必须小于 10 分钟；
+- 六段各 300 秒，总时长约 30 分钟；`inspect` 里 `s1..s6` 依次 `running → done`；
+- 期间不要向该 endpoint 发其他 run，否则同样会等 30 分钟；
+- 结束后把 curl 响应、inspect/verify 输出归档到 `docs/reports/restate-podman-long.log`。
+
 **C. 不启动**
 
 本地 durable 内核（`runtime/local.py`）不依赖 Restate，崩溃恢复、审批、审计都能跑；
