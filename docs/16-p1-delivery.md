@@ -118,3 +118,32 @@ MCP 测试 20 项全部通过，覆盖资源列表/读取、未知资源、提�
 - 取消是“账本级取消”：已进入工具调用的步骤会跑完，不会强杀进程；
 - MCP resources/prompts 已由单元测试覆盖，DSH 是否展示资源面板取决于宿主版本；
 - 多 worker 严格配额、真实 SMTP、模型成本预算（按美元熔断）仍未实现。
+
+
+## 七、30 分钟稳定性压测（Windows，2026-12-12）
+
+命令：
+
+```powershell
+.\.venv\Scripts\python.exe scripts\soak.py --duration 1800 --concurrency 4 `
+  --json .data\soak-30min.json
+```
+
+结果（[soak-30min-win.json](reports/soak-30min-win.json)）：
+
+| 指标 | 值 |
+|---|---|
+| 时长 / 并发 | 1800.05 s / 4 |
+| run 数 | 48,208，成功 48,208，失败 0 |
+| 吞吐 | 26.78 run/s、187.5 事件/s |
+| 延迟 | p50 153.33 ms、p95 177.21 ms、max 582.8 ms |
+| 审计完整性 | 每个 run 都执行了 `verify` 哈希链校验 |
+
+说明：
+
+- 每次 run 建 7 条事件，共 337,456 条；
+- 压测进程需把 `max_runs_per_day` 临时放宽到 1000 万，否则 2000 次后全是信封拒绝；
+  产品默认值仍是 2000；
+- 吞吐低于短时预跑（68 run/s）：`_check_tenant_envelope` 每次提交会对 `runs`
+  表做 `COUNT(DISTINCT ...)` 与 `created_at` 全表统计，表越大越慢。这是**已知
+  性能问题**，单进程 30 分钟仍稳定，但更大规模需要计数器表或索引化统计。

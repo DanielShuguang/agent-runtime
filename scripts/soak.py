@@ -23,6 +23,7 @@ from typing import Any
 
 from agent_runtime.audit.db import Database
 from agent_runtime.audit.ledger import SqliteLedger
+from agent_runtime.config import Config, Envelope
 from agent_runtime.runtime.local import LocalRuntime, RuntimeOptions
 from agent_runtime.tools.gateway import Gateway, ToolSpec
 
@@ -58,6 +59,9 @@ async def one_run(db: Database, index: int) -> dict[str, Any]:
         planner=OneStepPlanner(),
         gateway=build_gateway(),
         options=RuntimeOptions(tool_timeout_s=5.0),
+        # 压测本身要跑几十万次 run，必须显式放宽“每日 run 数”信封，
+        # 否则 2000 次之后全部被拒，测到的是拒绝路径而不是账本写入路径。
+        config=Config(envelope=Envelope(max_runs_per_day=10_000_000)),
     )
     try:
         summary = await runtime.run(f"压测任务 {index}", user_id="soak", org_id="soak-org")
